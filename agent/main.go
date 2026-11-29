@@ -34,7 +34,7 @@ func init() {
 	if strings.TrimSpace(Version) == "" {
 		Version = strings.TrimSpace(embeddedVersion)
 		if Version == "" {
-			Version = "v1.2.2"
+			Version = "v1.2.3"
 		}
 	}
 }

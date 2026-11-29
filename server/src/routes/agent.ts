@@ -8,14 +8,17 @@ import {
   type AgentResultRequest,
   type CommandTask,
   type CommandType,
-  type DeviceMetrics,
 } from '../../../shared/types';
-import type { AppConfig } from '../config';
-import type { SqlDriver, SqlStatement } from '../db/driver';
+import type { SqlStatement } from '../db/driver';
+import {
+  hasPollTelemetry,
+  materializeDueScheduledForDevice,
+  persistAgentTelemetry,
+  type AgentDeviceRow,
+  type PollTelemetry,
+} from '../lib/agent-sync';
 import { maybeRunScheduledCleanup } from '../lib/cleanup';
-import { nextCronAfter } from '../lib/cron';
 import { generateId } from '../lib/crypto';
-import { loadDeviceGroupIdsMap, uniqueStrings } from '../lib/device-groups';
 import {
   reapTimedOutExecutions,
   reconcileExecutionAndCommand,
@@ -30,37 +33,8 @@ import {
   readJsonBody,
   truncateUtf8Bytes,
 } from '../lib/response';
-import { resolveEffectiveTimeZone } from '../lib/timezone';
+import { resolveRuntimeConfig } from '../lib/runtime-settings';
 import { authenticateApiKeyWithScope, type AppEnv } from '../middleware/auth';
-import { getOnlineThresholdMs, isDeviceOnline } from './devices';
-
-interface AgentDeviceRow {
-  agent_id: string;
-  device_id: string;
-  owner_id: number;
-  device_status: string;
-  device_last_seen: string;
-  last_heartbeat: string | null;
-  group_id: string | null;
-  ip_address: string;
-  agent_version: string;
-  metrics_json: string | null;
-  os_version: string;
-  hostname: string;
-}
-
-type PollTelemetry = Pick<
-  Partial<AgentPollCommandsRequest>,
-  'metrics' | 'ip_address' | 'version' | 'os_version' | 'hostname'
->;
-
-interface DueScheduledCommandRow {
-  id: string;
-  type: CommandType;
-  schedule: string;
-  target_type: string;
-  next_run_at: string;
-}
 
 interface QueuedTaskRow {
   id: string;
@@ -89,254 +63,6 @@ function extractApiKey(c: Context, bodyKey?: unknown): string {
   }
   const queryKey = c.req.query('api_key')?.trim();
   return queryKey || '';
-}
-
-function isUniqueConstraintError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const maybe = err as { code?: unknown; errno?: unknown; message?: unknown };
-  if (maybe.code === 'ER_DUP_ENTRY' || maybe.errno === 1062) return true;
-  const msg = String(maybe.message ?? '');
-  return /UNIQUE constraint failed|SQLITE_CONSTRAINT|Duplicate entry/i.test(msg);
-}
-
-async function resolveCommandTargetDeviceIds(
-  driver: SqlDriver,
-  commandId: string,
-  targetType: string,
-): Promise<string[]> {
-  if (targetType === 'devices') {
-    const rows = await driver.all<{ target_id: string }>(
-      "SELECT target_id FROM command_targets WHERE command_id = ? AND target_type = 'devices'",
-      [commandId],
-    );
-    return uniqueStrings(rows.map((r) => r.target_id));
-  }
-  const rows = await driver.all<{ id: string }>(
-    "SELECT DISTINCT d.id FROM devices d INNER JOIN command_targets ct ON ct.target_type = 'groups' LEFT JOIN device_groups dg ON dg.device_id = d.id AND dg.group_id = ct.target_id WHERE ct.command_id = ? AND (dg.group_id IS NOT NULL OR d.group_id = ct.target_id)",
-    [commandId],
-  );
-  return uniqueStrings(rows.map((r) => r.id));
-}
-
-async function materializeDueScheduledForDevice(
-  driver: SqlDriver,
-  config: AppConfig,
-  deviceId: string,
-  fallbackGroupId: string | null,
-  now: Date,
-  nowIso: string,
-): Promise<void> {
-  const groupMap = await loadDeviceGroupIdsMap(driver, [deviceId]);
-  const groupIds = uniqueStrings([...(groupMap.get(deviceId) ?? []), fallbackGroupId]);
-
-  const dueCommands =
-    groupIds.length > 0
-      ? await driver.all<DueScheduledCommandRow>(
-          `SELECT DISTINCT c.id, c.type, c.schedule, c.target_type, c.next_run_at FROM commands c INNER JOIN command_targets ct ON ct.command_id = c.id WHERE ((c.type = 'cron' AND c.status IN ('pending', 'running')) OR (c.type = 'once' AND c.status = 'pending')) AND c.next_run_at IS NOT NULL AND c.next_run_at <= ? AND ((ct.target_type = 'devices' AND ct.target_id = ?) OR (ct.target_type = 'groups' AND ct.target_id IN (${groupIds.map(() => '?').join(', ')}))) ORDER BY c.next_run_at ASC LIMIT 10`,
-          [nowIso, deviceId, ...groupIds],
-        )
-      : await driver.all<DueScheduledCommandRow>(
-          "SELECT DISTINCT c.id, c.type, c.schedule, c.target_type, c.next_run_at FROM commands c INNER JOIN command_targets ct ON ct.command_id = c.id WHERE ((c.type = 'cron' AND c.status IN ('pending', 'running')) OR (c.type = 'once' AND c.status = 'pending')) AND c.next_run_at IS NOT NULL AND c.next_run_at <= ? AND ct.target_type = 'devices' AND ct.target_id = ? ORDER BY c.next_run_at ASC LIMIT 10",
-          [nowIso, deviceId],
-        );
-
-  if (dueCommands.length === 0) return;
-
-  let effectiveTimeZone = 'UTC';
-  if (dueCommands.some((cmd) => cmd.type === 'cron')) {
-    effectiveTimeZone = (await resolveEffectiveTimeZone(driver, config)).timezone;
-  }
-
-  for (const cmd of dueCommands) {
-    const scheduledFor = cmd.next_run_at;
-    const targetDeviceIds = await resolveCommandTargetDeviceIds(driver, cmd.id, cmd.target_type);
-    if (!targetDeviceIds.includes(deviceId)) {
-      targetDeviceIds.push(deviceId);
-    }
-
-    const execId = generateId('exec');
-    const stmts: SqlStatement[] = [
-      {
-        sql: "INSERT INTO executions (id, command_id, status, scheduled_for, started_at, completed_at, created_at) VALUES (?, ?, 'queued', ?, ?, NULL, ?)",
-        params: [execId, cmd.id, scheduledFor, nowIso, nowIso],
-      },
-    ];
-
-    for (const devId of targetDeviceIds) {
-      stmts.push({
-        sql: "INSERT INTO execution_results (id, execution_id, command_id, device_id, status, exit_code, output, log_content, timeout_at, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'queued', 0, '', NULL, NULL, NULL, NULL, ?, ?)",
-        params: [generateId('res'), execId, cmd.id, devId, nowIso, nowIso],
-      });
-    }
-
-    if (cmd.type === 'cron') {
-      const nextRun = nextCronAfter(cmd.schedule, now, effectiveTimeZone);
-      stmts.push({
-        sql: 'UPDATE commands SET next_run_at = ?, updated_at = ? WHERE id = ? AND next_run_at = ?',
-        params: [nextRun, nowIso, cmd.id, scheduledFor],
-      });
-    } else {
-      stmts.push({
-        sql: "UPDATE commands SET status = 'running', next_run_at = NULL, updated_at = ? WHERE id = ? AND status = 'pending' AND next_run_at = ?",
-        params: [nowIso, cmd.id, scheduledFor],
-      });
-    }
-
-    try {
-      await driver.batch(stmts);
-    } catch (err) {
-      if (isUniqueConstraintError(err)) {
-        // Another concurrent poller materialized this exact scheduled execution first
-        continue;
-      }
-      throw err;
-    }
-  }
-}
-
-function hasPollTelemetry(telemetry?: PollTelemetry): boolean {
-  if (!telemetry) return false;
-  if (telemetry.metrics && typeof telemetry.metrics === 'object' && !Array.isArray(telemetry.metrics)) {
-    return true;
-  }
-  return Boolean(
-    (typeof telemetry.ip_address === 'string' && telemetry.ip_address.trim()) ||
-      (typeof telemetry.version === 'string' && telemetry.version.trim()) ||
-      (typeof telemetry.os_version === 'string' && telemetry.os_version.trim()) ||
-      (typeof telemetry.hostname === 'string' && telemetry.hostname.trim()),
-  );
-}
-
-function summarizeMetrics(metricsObj: DeviceMetrics | null): string {
-  if (!metricsObj) return '';
-  const parts: string[] = [];
-  if (typeof metricsObj.cpu_usage === 'number' && Number.isFinite(metricsObj.cpu_usage)) {
-    parts.push(`CPU ${metricsObj.cpu_usage.toFixed(1)}%`);
-  }
-  if (typeof metricsObj.memory_percent === 'number' && Number.isFinite(metricsObj.memory_percent)) {
-    parts.push(`Mem ${metricsObj.memory_percent.toFixed(1)}%`);
-  } else if (typeof metricsObj.memory_used === 'number' && Number.isFinite(metricsObj.memory_used)) {
-    const memSummary =
-      typeof metricsObj.memory_total === 'number' && metricsObj.memory_total > 0
-        ? `Mem ${metricsObj.memory_used}/${metricsObj.memory_total}`
-        : `Mem ${metricsObj.memory_used}`;
-    parts.push(memSummary);
-  }
-  if (typeof metricsObj.disk_usage === 'number' && Number.isFinite(metricsObj.disk_usage)) {
-    parts.push(`Disk ${metricsObj.disk_usage.toFixed(1)}%`);
-  }
-  if (typeof metricsObj.load_avg === 'string' && metricsObj.load_avg.trim()) {
-    parts.push(`Load ${metricsObj.load_avg.trim()}`);
-  }
-  if (
-    typeof metricsObj.network_in === 'number' &&
-    Number.isFinite(metricsObj.network_in) &&
-    typeof metricsObj.network_out === 'number' &&
-    Number.isFinite(metricsObj.network_out)
-  ) {
-    parts.push(`Net ↓${Math.round(metricsObj.network_in)} ↑${Math.round(metricsObj.network_out)} KB/s`);
-  }
-  return parts.join(', ');
-}
-
-async function persistAgentTelemetry(
-  c: Context<AppEnv>,
-  driver: SqlDriver,
-  row: AgentDeviceRow,
-  telemetry: PollTelemetry,
-  nowIso: string,
-): Promise<void> {
-  const nextIp =
-    getClientIp(c, typeof telemetry.ip_address === 'string' ? telemetry.ip_address : undefined) ||
-    row.ip_address;
-  const nextVersion =
-    typeof telemetry.version === 'string' && telemetry.version.trim()
-      ? telemetry.version.trim().slice(0, 64)
-      : row.agent_version;
-  const nextOsVersion =
-    typeof telemetry.os_version === 'string' && telemetry.os_version.trim()
-      ? telemetry.os_version.trim().slice(0, 191)
-      : row.os_version;
-  const nextHostname =
-    typeof telemetry.hostname === 'string' && telemetry.hostname.trim()
-      ? telemetry.hostname.trim().slice(0, 191)
-      : row.hostname;
-  const metricsObj =
-    telemetry.metrics && typeof telemetry.metrics === 'object' && !Array.isArray(telemetry.metrics)
-      ? telemetry.metrics
-      : null;
-  const nextMetricsJson = metricsObj ? JSON.stringify(metricsObj) : row.metrics_json;
-  const config = c.get('config');
-  const nowMs = Date.parse(nowIso) || Date.now();
-  const recoveredFromOffline =
-    Boolean(row.device_last_seen) &&
-    !isDeviceOnline(row.device_last_seen, nowMs, getOnlineThresholdMs(config));
-
-  await driver.batch([
-    {
-      sql: "UPDATE devices SET last_seen = ?, status = 'online', ip_address = ?, os_version = ?, hostname = ?, agent_version = ?, metrics_json = ?, updated_at = ? WHERE id = ?",
-      params: [
-        nowIso,
-        nextIp,
-        nextOsVersion,
-        nextHostname,
-        nextVersion,
-        nextMetricsJson,
-        nowIso,
-        row.device_id,
-      ],
-    },
-    {
-      sql: 'UPDATE agents SET last_heartbeat = ?, heartbeat_metrics = ?, version = ?, updated_at = ? WHERE id = ?',
-      params: [nowIso, nextMetricsJson, nextVersion, nowIso, row.agent_id],
-    },
-  ]);
-
-  const metricSummary = summarizeMetrics(metricsObj);
-  if (recoveredFromOffline) {
-    await writeDeviceLog(
-      driver,
-      row.device_id,
-      'health_online',
-      `Device recovered online after offline period${metricSummary ? ` (${metricSummary})` : ''}`,
-      {
-        previous_last_seen: row.device_last_seen,
-        ip_address: nextIp,
-        agent_version: nextVersion,
-        ...(metricsObj ? { metrics: metricsObj } : {}),
-      },
-      nowIso,
-    );
-  } else if (metricsObj) {
-    const prevHbMs = row.last_heartbeat ? Date.parse(row.last_heartbeat) : 0;
-    const minGapMs = Math.max(30_000, Math.floor(config.heartbeatInterval * 0.75) * 1000);
-    const lastLoggedRow = await driver.get<{ max_ts: string | null }>(
-      "SELECT MAX(timestamp) AS max_ts FROM device_logs WHERE device_id = ? AND type IN ('heartbeat', 'health_online')",
-      [row.device_id],
-    );
-    const prevLoggedMs = lastLoggedRow?.max_ts ? Date.parse(lastLoggedRow.max_ts) : 0;
-    const effectivePrevMs =
-      Number.isFinite(prevLoggedMs) && prevLoggedMs > 0
-        ? Number.isFinite(prevHbMs) && prevHbMs > 0
-          ? Math.min(prevHbMs, prevLoggedMs)
-          : prevLoggedMs
-        : prevHbMs;
-    const shouldLogHeartbeat =
-      !row.metrics_json ||
-      !Number.isFinite(effectivePrevMs) ||
-      effectivePrevMs <= 0 ||
-      nowMs - effectivePrevMs >= minGapMs;
-    if (shouldLogHeartbeat) {
-      await writeDeviceLog(
-        driver,
-        row.device_id,
-        'heartbeat',
-        metricSummary ? `Heartbeat OK (${metricSummary})` : 'Heartbeat OK',
-        { ip_address: nextIp, agent_version: nextVersion, metrics: metricsObj },
-        nowIso,
-      );
-    }
-  }
 }
 
 async function handlePollCommands(
@@ -384,13 +110,15 @@ async function handlePollCommands(
     return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
   }
 
+  const runtimeCfg = await resolveRuntimeConfig(driver, config);
+
   // 1. Lazy timeout reaper
   await reapTimedOutExecutions(driver, nowIso);
 
   // 2. Lazy cron & scheduled once materialization
   await materializeDueScheduledForDevice(
     driver,
-    config,
+    runtimeCfg.timezone,
     agentRow.device_id,
     agentRow.group_id,
     now,
@@ -447,7 +175,7 @@ async function handlePollCommands(
 
   // 4. Persist telemetry immediately if carried, else throttled devices.last_seen (> 30s or offline)
   if (pollTelemetry && hasPollTelemetry(pollTelemetry)) {
-    await persistAgentTelemetry(c, driver, agentRow, pollTelemetry, nowIso);
+    await persistAgentTelemetry(c, driver, agentRow, pollTelemetry, nowIso, runtimeCfg);
   } else {
     const lastSeenMs = agentRow.device_last_seen ? Date.parse(agentRow.device_last_seen) : 0;
     if (
@@ -467,8 +195,8 @@ async function handlePollCommands(
 
   return ok(c, {
     commands: tasks,
-    poll_interval: config.pollInterval,
-    next_heartbeat: config.heartbeatInterval,
+    poll_interval: runtimeCfg.pollInterval,
+    next_heartbeat: runtimeCfg.heartbeatInterval,
   });
 }
 
@@ -488,7 +216,8 @@ export function createAgentRoutes(): Hono<AppEnv> {
     }
     const keyUser = keyAuth.user;
 
-    if (!config.allowRegistration) {
+    const runtimeCfg = await resolveRuntimeConfig(driver, config);
+    if (!runtimeCfg.allowRegistration) {
       return fail(c, ErrorCode.REGISTRATION_DISABLED, 'Agent registration is disabled', 403);
     }
 
@@ -599,8 +328,8 @@ export function createAgentRoutes(): Hono<AppEnv> {
       return ok(c, {
         agent_id: agentId,
         device_id: requestedDeviceId,
-        heartbeat_interval: config.heartbeatInterval,
-        poll_interval: config.pollInterval,
+        heartbeat_interval: runtimeCfg.heartbeatInterval,
+        poll_interval: runtimeCfg.pollInterval,
       });
     }
 
@@ -644,8 +373,8 @@ export function createAgentRoutes(): Hono<AppEnv> {
     return ok(c, {
       agent_id: agentId,
       device_id: deviceId,
-      heartbeat_interval: config.heartbeatInterval,
-      poll_interval: config.pollInterval,
+      heartbeat_interval: runtimeCfg.heartbeatInterval,
+      poll_interval: runtimeCfg.pollInterval,
     });
   });
 
@@ -687,12 +416,13 @@ export function createAgentRoutes(): Hono<AppEnv> {
       return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
     }
 
-    await persistAgentTelemetry(c, driver, row, body, nowIso);
+    const runtimeCfg = await resolveRuntimeConfig(driver, config);
+    await persistAgentTelemetry(c, driver, row, body, nowIso, runtimeCfg);
 
     return ok(c, {
       status: 'ok' as const,
-      next_heartbeat: config.heartbeatInterval,
-      poll_interval: config.pollInterval,
+      next_heartbeat: runtimeCfg.heartbeatInterval,
+      poll_interval: runtimeCfg.pollInterval,
     });
   });
 

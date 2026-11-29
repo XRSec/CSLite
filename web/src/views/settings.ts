@@ -5,6 +5,7 @@ import {
   type UserDTO,
 } from '../../../shared/types';
 import { api, ApiError } from '../api';
+import { openSysEditModal, type SysEditKey } from '../components/system-settings-modal';
 import {
   btn,
   cardHtml,
@@ -16,6 +17,7 @@ import {
   hMono,
   hMs,
   hMut,
+  hRw,
   hTag,
   hThTr,
   hTr,
@@ -24,7 +26,6 @@ import {
   onAll,
   pageHeadHtml,
   selectHtml,
-  syncSelectUi,
   tableHtml,
   val,
 } from '../components/ui';
@@ -41,7 +42,7 @@ import {
   syncActiveTimeZone,
   toast,
 } from '../state';
-import { esc, formatDate, formatRelativeZh, getActiveTimeZone, isValidTimeZone, TIMEZONE_PRESETS } from '../utils';
+import { esc, formatDate, formatRelativeZh, getActiveTimeZone, TIMEZONE_PRESETS } from '../utils';
 
 export async function renderSettings(ctx: RouteContext): Promise<void> {
   const isAdmin = Number(state.user?.role) === UserRole.ADMIN;
@@ -82,7 +83,7 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
             `<strong>${esc(k.name)}</strong>`,
             k.device_id
               ? `<a href="#/devices/${encodeURIComponent(k.device_id)}" class="tag">绑定 · ${esc(k.device_name || k.device_id)}</a>`
-              : hTag('全局密钥'),
+              : '<span class="tag tag-clay">全局密钥</span>',
             [`${esc(k.key_prefix || k.id.slice(0, 12))}…`, 'mono txs'],
             [hTag(esc(k.owner_username || (k.user_id ? `uid:${k.user_id}` : '—'))), 'txs'],
             [esc(formatDate(k.created_at)), 'txs mut num'],
@@ -132,12 +133,36 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
       hTag(isAdmin ? '管理员' : '成员'),
     );
 
-    const srcTag = (s?: string, hasEnv?: boolean) =>
-      s === 'setting'
-        ? `<span class="tag tag-accent"${hasEnv ? ' title="已覆盖环境变量"' : ''}>自定义设置</span>`
-        : hTag(s === 'env' ? '环境变量' : '默认');
+    const srcTag = (opts: {
+      source?: string;
+      envName: string;
+      envValue: string | null;
+      defaultText: string;
+      editKey?: SysEditKey;
+    }): string => {
+      const { source, envName, envValue, defaultText, editKey } = opts;
+      let badgeHtml = '';
+      if (source === 'setting') {
+        const tip =
+          envValue !== null
+            ? `已覆盖环境变量\n${envName} = ${envValue}`
+            : `数据库主动配置\n已覆盖系统默认 (${defaultText})，环境变量 ${envName} 未设置`;
+        badgeHtml = `<span class="tag tag-accent ovr-plus tip-trig" tabindex="0" data-hover-tip="${esc(tip)}">+1</span>`;
+      } else if (source === 'env') {
+        const tip = `来自环境变量\n${envName} = ${envValue ?? ''}`;
+        badgeHtml = `<span class="tag tip-trig" tabindex="0" data-hover-tip="${esc(tip)}">环境变量</span>`;
+      } else {
+        badgeHtml = hTag('默认');
+      }
+      const editHtml =
+        isAdmin && editKey
+          ? `<button type="button" class="sys-edit-btn" data-sys-edit="${esc(editKey)}" title="编辑" aria-label="编辑">${icons.edit()}</button>`
+          : '';
+      return `${badgeHtml}${editHtml}`;
+    };
+
     const dispTz = getActiveTimeZone();
-    const retDays = sysInfo?.log_retention_days ?? 0;
+    const retDays = sysInfo?.log_retention_days ?? 30;
     const retText = retDays > 0 ? `${retDays} 天` : '不自动清理';
     const lastClean = sysInfo?.last_cleanup_at ? ` · 上次 ${formatRelativeZh(sysInfo.last_cleanup_at)}` : '';
 
@@ -146,12 +171,77 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
           ['系统版本', hMono(esc(sysInfo.version))],
           ['运行环境', hTag(esc(sysInfo.runtime))],
           ['数据库方言', hTag(esc(sysInfo.db_dialect))],
-          ['探针自动注册', sysInfo.allow_registration ? '已开启' : '已关闭'],
-          ['心跳间隔', hMono(`${esc(sysInfo.heartbeat_interval)}s`, ' num')],
-          ['轮询间隔', hMono(`${esc(sysInfo.poll_interval)}s`, ' num')],
-          ['系统时区', `${hMono(esc(sysInfo.timezone))} ${srcTag(sysInfo.timezone_source, Boolean(sysInfo.env_timezone))}`],
-          ['日志保留', `${hMono(esc(retText), ' num')} ${srcTag(sysInfo.log_retention_source, sysInfo.env_log_retention_days != null)}${lastClean ? hMs(esc(lastClean), ' t2xs') : ''}${isAdmin ? ' <button type="button" class="link-btn t2xs" id="sys-go-ret">修改</button>' : ''}`],
-          ['服务端时间', `${hMono(esc(formatDate(sysInfo.server_time)), ' txs num')} ${hTag(esc(dispTz || '本地时区'))}`],
+          [
+            '探针自动注册',
+            hRw(
+              `<span>${sysInfo.allow_registration ? '已开启' : '已关闭'}</span>${srcTag({
+                source: sysInfo.allow_registration_source,
+                envName: 'CSLITE_ALLOW_REGISTRATION',
+                envValue:
+                  sysInfo.env_allow_registration != null
+                    ? sysInfo.env_allow_registration
+                      ? 'true (已开启)'
+                      : 'false (已关闭)'
+                    : null,
+                defaultText: '已开启',
+                editKey: 'allow_registration',
+              })}`,
+            ),
+          ],
+          [
+            '心跳间隔',
+            hRw(
+              `${hMono(`${esc(sysInfo.heartbeat_interval)}s`, ' num')}${srcTag({
+                source: sysInfo.heartbeat_interval_source,
+                envName: 'CSLITE_HEARTBEAT_INTERVAL',
+                envValue: sysInfo.env_heartbeat_interval != null ? `${sysInfo.env_heartbeat_interval}s` : null,
+                defaultText: '60s',
+                editKey: 'heartbeat_interval',
+              })}`,
+            ),
+          ],
+          [
+            '轮询间隔',
+            hRw(
+              `${hMono(`${esc(sysInfo.poll_interval)}s`, ' num')}${srcTag({
+                source: sysInfo.poll_interval_source,
+                envName: 'CSLITE_POLL_INTERVAL',
+                envValue: sysInfo.env_poll_interval != null ? `${sysInfo.env_poll_interval}s` : null,
+                defaultText: '10s',
+                editKey: 'poll_interval',
+              })}`,
+            ),
+          ],
+          [
+            '系统时区',
+            hRw(
+              `${hMono(esc(sysInfo.timezone))}${srcTag({
+                source: sysInfo.timezone_source,
+                envName: 'CSLITE_TIMEZONE / TZ',
+                envValue: sysInfo.env_timezone ?? null,
+                defaultText: 'UTC',
+                editKey: 'timezone',
+              })}`,
+            ),
+          ],
+          [
+            '日志保留',
+            hRw(
+              `${hMono(esc(retText), ' num')}${srcTag({
+                source: sysInfo.log_retention_source,
+                envName: 'CSLITE_LOG_RETENTION_DAYS',
+                envValue:
+                  sysInfo.env_log_retention_days != null
+                    ? sysInfo.env_log_retention_days > 0
+                      ? `${sysInfo.env_log_retention_days} 天`
+                      : '0 (不自动清理)'
+                    : null,
+                defaultText: '30 天',
+                editKey: 'log_retention_days',
+              })}${lastClean ? hMs(esc(lastClean), ' t2xs') : ''}`,
+            ),
+          ],
+          ['服务端时间', hRw(`${hMono(esc(formatDate(sysInfo.server_time)), ' txs num')}${hTag(esc(dispTz || '本地时区'))}`)],
         ])
       : hMut('系统运行信息暂不可用。');
 
@@ -174,69 +264,21 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
       dispOpts.push([state.timezonePref, state.timezonePref]);
     }
 
-    const curSysTz = sysInfo?.timezone ?? '';
-    const isPresetSysTz = Boolean(curSysTz && TIMEZONE_PRESETS.some(([z]) => z === curSysTz));
-    const sysTzInit =
-      sysInfo?.timezone_source === 'setting' ? (isPresetSysTz ? curSysTz : '__custom__') : '';
-    const sysCustomInit = sysInfo?.timezone_source === 'setting' && !isPresetSysTz ? curSysTz : '';
-    const sysTzOpts: Array<[string, string]> = [
-      ['', sysInfo?.env_timezone ? `跟随环境变量 (${sysInfo.env_timezone})` : '系统默认 (UTC)'],
-      ...TIMEZONE_PRESETS.map(([z, l]): [string, string] => [z, l]),
-      ['__custom__', '自定义 IANA 时区…'],
-    ];
-
-    const RET_PRESETS = ['0', '7', '14', '30', '90', '180'];
-    const envRet = sysInfo?.env_log_retention_days;
-    const retOpts: Array<[string, string]> = [
-      ['', envRet != null ? `跟随环境变量 (${envRet} 天)` : '系统默认 (30 天)'],
-      ['0', '不自动清理'],
-      ['7', '7 天'],
-      ['14', '14 天'],
-      ['30', '30 天'],
-      ['90', '90 天'],
-      ['180', '180 天'],
-      ['__custom__', '自定义天数…'],
-    ];
-    const isSetRet = sysInfo?.log_retention_source === 'setting';
-    const isPreRet = isSetRet && RET_PRESETS.includes(String(retDays));
-    const retInit = isSetRet ? (isPreRet ? String(retDays) : '__custom__') : '';
-    const retCustomInit = isSetRet && !isPreRet ? String(retDays) : '';
-
     const tzAdminHtml = isAdmin
-      ? `<form id="tz-sys-form" class="ssm mt-2"><div class="grid-2">${fieldHtml(
-          'tz-sys-sel',
-          '系统调度与基准时区 (管理员)',
-          selectHtml('tz-sys-sel', sysTzOpts, sysTzInit, 'input ism'),
-        )}${fieldHtml(
-          'tz-custom',
-          '自定义 IANA 时区 (覆盖环境变量)',
-          hInp('tz-custom', 'text', `placeholder="如 Asia/Seoul" value="${esc(sysCustomInit)}"`, 'input ism mono'),
-        )}</div><div class="grid-2">${fieldHtml(
-          'ret-sys-sel',
-          '日志自动清理保留期',
-          selectHtml('ret-sys-sel', retOpts, retInit, 'input ism'),
-        )}${fieldHtml(
-          'ret-custom',
-          '自定义保留天数 (覆盖环境变量)',
-          hInp('ret-custom', 'number', `min="0" max="3650" step="1" placeholder="如 15（0 为不清理）" value="${esc(retCustomInit)}"`, 'input ism mono num'),
-        )}</div><div class="row gxs wrap">${[
-          ['0', '不清理'],
-          ['7', '7天'],
-          ['14', '14天'],
-          ['30', '30天'],
-          ['90', '90天'],
-        ].map(([v, l]) => `<button type="button" class="chip t2xs" data-ret-pre="${v}">${l}</button>`).join('')}</div><div class="rb gxs wrap"><span class="mut t2xs">生效优先级：页面自定义设置（覆盖环境变量） &gt; 环境变量 &gt; 系统默认</span><div class="row gxs wrap"><button type="submit" class="btn bsm bp">保存配置</button>${btn(`${icons.trash()} 立即清理过期日志`, 'id="btn-run-cleanup"', 'bsm bg')}</div></div><div id="cleanup-confirm-box" class="card-inset rb gxs wrap hidden"><span class="txs">确定清理超过保留期的历史执行日志、设备事件、审计记录与过期会话吗？（不可恢复）</span><div class="row gxs">${btn('取消', 'id="btn-cleanup-cancel"', 'bxs bg')}${btn('确认清理', 'id="btn-cleanup-confirm"', 'bxs be')}</div></div></form>`
+      ? `<div class="rb gxs wrap mt-1"><span class="mut t2xs">生效优先级：数据库主动配置（+1） &gt; 环境变量 &gt; 系统默认；可点击上方「编辑」图标修改</span>${btn(`${icons.trash()} 立即清理过期日志`, 'id="btn-run-cleanup"', 'bsm bg')}</div><div id="cleanup-confirm-box" class="card-inset rb gxs wrap hidden"><span class="txs">确定清理超过保留期的历史执行日志、设备事件、审计记录与过期会话吗？（不可恢复）</span><div class="row gxs">${btn('取消', 'id="btn-cleanup-cancel"', 'bxs bg')}${btn('确认清理', 'id="btn-cleanup-confirm"', 'bxs be')}</div></div>`
       : '';
 
     const tzCard = cardHtml(
-      '时区与日志保留策略',
+      '显示时区与日志清理',
       `<div class="ssm">${fieldHtml('tz-disp-sel', '本机显示时区 (仅当前浏览器)', selectHtml('tz-disp-sel', dispOpts, state.timezonePref, 'input ism'))}${tzAdminHtml}</div>`,
       hTag(esc(dispTz || '浏览器本地')),
       'mt-3" id="tz-sys-card',
     );
 
+    const keysHelpTip =
+      '全局密钥：允许用于 MCP、平台 API 请求及设备注册\n通用密钥（设备绑定）：仅限用于对应单台设备的探针注册与通信';
     const keysCard = cardHtml(
-      '探针 API Keys',
+      `探针 API Keys <button type="button" class="info-help-btn tip-trig" data-hover-tip="${esc(keysHelpTip)}" aria-label="API Key 说明">${icons.alertCircle()}</button>`,
       tableHtml(['名称', '作用域', '密钥前缀', '归属账号', '创建时间', '最近使用', hThTr()], keyRows, '暂无 API Key，可在右上角点击生成。', 'tbl-r'),
       `<form id="key-form" class="row gxs">${hInp('key-name', 'text', 'placeholder="密钥名称 (可选)"', 'input ism')}<button type="submit" class="btn bsm bp">${icons.plus()} 生成 API Key</button></form>`,
       'mt-3',
@@ -262,76 +304,10 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
     }, 'change');
 
     if (isAdmin) {
-      on(ctx.root, '#sys-go-ret', () => {
-        ctx.root.querySelector('#tz-sys-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        ctx.root.querySelector<HTMLElement>('[data-csel-for="ret-sys-sel"]')?.focus();
+      onAll(ctx.root, '[data-sys-edit]', (b) => {
+        const k = b.dataset.sysEdit as SysEditKey | undefined;
+        if (k && sysInfo) openSysEditModal(sysInfo, k, load);
       });
-      const selEl = ctx.root.querySelector('#tz-sys-sel') as HTMLSelectElement | null;
-      const custEl = ctx.root.querySelector('#tz-custom') as HTMLInputElement | null;
-      selEl?.addEventListener('change', () => {
-        if (selEl.value !== '__custom__' && custEl) custEl.value = '';
-      });
-      custEl?.addEventListener('input', () => {
-        if (custEl.value.trim() && selEl) {
-          selEl.value = '__custom__';
-          syncSelectUi(selEl);
-        }
-      });
-      const retSelEl = ctx.root.querySelector('#ret-sys-sel') as HTMLSelectElement | null;
-      const retCustEl = ctx.root.querySelector('#ret-custom') as HTMLInputElement | null;
-      retSelEl?.addEventListener('change', () => {
-        if (retSelEl.value !== '__custom__' && retCustEl) retCustEl.value = '';
-      });
-      retCustEl?.addEventListener('input', () => {
-        if (retCustEl.value.trim() !== '' && retSelEl) {
-          retSelEl.value = '__custom__';
-          syncSelectUi(retSelEl);
-        }
-      });
-      onAll(ctx.root, '[data-ret-pre]', (b) => {
-        if (retSelEl && b.dataset.retPre !== undefined) {
-          retSelEl.value = b.dataset.retPre;
-          syncSelectUi(retSelEl);
-          if (retCustEl) retCustEl.value = '';
-        }
-      });
-
-      on(ctx.root, '#tz-sys-form', async (_el, ev) => {
-        ev.preventDefault();
-        const selVal = val(ctx.root, '#tz-sys-sel');
-        const customVal = val(ctx.root, '#tz-custom');
-        let timezone: string | null;
-        if (selVal === '__custom__' || customVal) {
-          if (!customVal || !isValidTimeZone(customVal)) {
-            toast('请输入有效的 IANA 时区名称 (如 Asia/Shanghai)', 'warn');
-            return;
-          }
-          timezone = customVal;
-        } else {
-          timezone = selVal || null;
-        }
-        const retSelVal = val(ctx.root, '#ret-sys-sel');
-        const retCustomRaw = val(ctx.root, '#ret-custom');
-        let log_retention_days: number | null;
-        if (retSelVal === '__custom__' || retCustomRaw !== '') {
-          if (!/^\d+$/.test(retCustomRaw) || Number(retCustomRaw) > 3650) {
-            toast('请输入 0–3650 之间的保留天数', 'warn');
-            return;
-          }
-          log_retention_days = Number(retCustomRaw);
-        } else {
-          log_retention_days = retSelVal === '' ? null : Number(retSelVal);
-        }
-        try {
-          const updated = await api.updateSystemSettings({ timezone, log_retention_days });
-          state.systemInfo = updated;
-          syncActiveTimeZone();
-          toast('系统时区与清理配置已保存', 'ok');
-          await load();
-        } catch (err) {
-          toast(err instanceof ApiError ? err.message : '保存系统配置失败', 'err');
-        }
-      }, 'submit');
 
       const cBox = ctx.root.querySelector('#cleanup-confirm-box');
       on(ctx.root, '#btn-run-cleanup', () => cBox?.classList.toggle('hidden'));

@@ -181,8 +181,12 @@ export async function buildDeviceHealthHistory(
     range: HealthHistoryRange;
     timeZone: string;
     nowMs?: number;
+    heartbeatInterval?: number;
+    pollInterval?: number;
   },
 ): Promise<HealthHistoryResponse> {
+  const effectiveHeartbeatInterval = opts.heartbeatInterval ?? config.heartbeatInterval;
+  const effectivePollInterval = opts.pollInterval ?? config.pollInterval;
   const nowMs = opts.nowMs ?? Date.now();
   const fmt = getFormatter(opts.timeZone);
   const { granularity, bucketSeconds, buckets: internalBuckets } = buildBuckets(
@@ -198,8 +202,8 @@ export async function buildDeviceHealthHistory(
       granularity,
       bucket_seconds: bucketSeconds,
       timezone: opts.timeZone,
-      heartbeat_interval: config.heartbeatInterval,
-      poll_interval: config.pollInterval,
+      heartbeat_interval: effectiveHeartbeatInterval,
+      poll_interval: effectivePollInterval,
       generated_at: new Date(nowMs).toISOString(),
       overall_uptime_pct: null,
       buckets: internalBuckets.map((b) => ({
@@ -289,8 +293,8 @@ export async function buildDeviceHealthHistory(
     }
   }
 
-  const hbSec = Math.max(10, config.heartbeatInterval);
-  const onlineThresholdMs = Math.max(config.heartbeatInterval * 3, 90) * 1000;
+  const hbSec = Math.max(10, effectiveHeartbeatInterval);
+  const onlineThresholdMs = Math.max(effectiveHeartbeatInterval * 3, 90) * 1000;
 
   const deviceSlotStatuses = new Map<string, HealthBucketStatus[]>();
   const devicePctSums = new Map<string, { sum: number; count: number }>();
@@ -436,8 +440,8 @@ export async function buildDeviceHealthHistory(
     granularity,
     bucket_seconds: bucketSeconds,
     timezone: opts.timeZone,
-    heartbeat_interval: config.heartbeatInterval,
-    poll_interval: config.pollInterval,
+    heartbeat_interval: effectiveHeartbeatInterval,
+    poll_interval: effectivePollInterval,
     generated_at: new Date(nowMs).toISOString(),
     overall_uptime_pct:
       overallPctWeight > 0 ? Math.round((overallPctSum / overallPctWeight) * 10) / 10 : null,

@@ -1,7 +1,8 @@
 import type { DeviceDTO, GroupDTO, PlatformType } from '../../../shared/types';
 import { api, ApiError } from '../api';
-import { metricBar, osBadge, statusBadge, uptimeDotsHtml, type PollSlotState } from '../components/badges';
-export type { PollSlotState };
+import type { PollSlotState } from '../components/badges';
+import { openUpgradeDevicesModal, showDeviceIpsModal } from '../components/device-modals';
+import { buildDeviceRowContext, renderDeviceRowHtml, renderExpandedDeviceRow, type OptCol } from '../components/device-row';
 import { paramsFromCreateResponse, showInstallModal } from '../components/install-modal';
 import {
   ADD_PLAT_OPTS,
@@ -14,276 +15,50 @@ import {
   formModal,
   hEmp,
   hInp,
-  hLnk,
-  hMono,
-  hMs,
-  hMut,
-  hRb,
   hRow,
   hRw,
-  hStk,
-  hTag,
   hThTr,
-  hTr,
-  ipCopyHtml,
   on,
   onAll,
   PLAT_OPTS,
   selectHtml,
   tableHtml,
-  tabsHtml,
   val,
 } from '../components/ui';
 import { icons } from '../icons';
-import { navigate, type RouteContext } from '../router';
-import { copyText, openHostTab, openModal, registerCleanup, state, syncHostTabs, syncActiveTimeZone, toast } from '../state';
 import {
-  clampPercent,
+  derivePollHealth,
+  derivePollHealthSlots,
+  formatCadence,
+  groupPillsHtml,
+  groupToneClass,
+  resolvePollThresholds,
+  type PollHealth,
+  type PollSchedule,
+} from '../lib/poll-health';
+import { navigate, type RouteContext } from '../router';
+import { openHostTab, registerCleanup, state, syncHostTabs, syncActiveTimeZone, toast } from '../state';
+import {
   deviceGroupIds,
   deviceIps,
   esc,
-  formatDate,
-  formatDuration,
-  formatMemory,
-  formatRate,
-  formatRelativeZh,
-  getMemoryPercent,
   platformMeta,
 } from '../utils';
 
-const GRP_TONES = ['b', 'g', 'c', 'w'] as const;
+export {
+  derivePollHealth,
+  derivePollHealthSlots,
+  formatCadence,
+  groupPillsHtml,
+  groupToneClass,
+  openUpgradeDevicesModal,
+  showDeviceIpsModal,
+  type PollHealth,
+  type PollSchedule,
+  type PollSlotState,
+};
 
-/** Deterministic 4-tone pill class per group ID so multi-group badges remain visually distinct. */
-export function groupToneClass(gid: string): string {
-  let h = 0;
-  for (let i = 0; i < gid.length; i++) h = (h * 31 + gid.charCodeAt(i)) >>> 0;
-  return `grp-pill-${GRP_TONES[h % 4]}`;
-}
 
-/** Render up to max clickable group pills plus a +N overflow badge with full tooltip. */
-export function groupPillsHtml(
-  gids: string[],
-  groupNameFn: (gid: string) => string,
-  max = 2,
-): string {
-  if (!gids.length) return '';
-  const shown = gids.slice(0, max);
-  const rest = gids.slice(max);
-  const pills = shown
-    .map((gid) => {
-      const name = groupNameFn(gid);
-      return `<button type="button" class="grp-pill ${groupToneClass(gid)}" data-filter-grp="${esc(gid)}" title="按分组筛选: ${esc(name)}"><span class="grp-pill-txt">${esc(name)}</span></button>`;
-    })
-    .join('');
-  const more = rest.length
-    ? `<span class="grp-pill grp-more" title="${esc(rest.map((gid) => groupNameFn(gid)).join(', '))}">+${rest.length}</span>`
-    : '';
-  return `<div class="grp-stack">${pills}${more}</div>`;
-}
-
-export interface PollHealth {
-  score: number;
-  label: string;
-  tone: 'ok' | 'warn' | 'err';
-  badgeCls: 'bd-ok' | 'bd-wn' | 'bd-er';
-  textCls: 'tok' | 'twn' | 'ter';
-}
-
-const pollResult = (score: number, label: string, tone: PollHealth['tone']): PollHealth => ({
-  score,
-  label,
-  tone,
-  badgeCls: tone === 'ok' ? 'bd-ok' : tone === 'warn' ? 'bd-wn' : 'bd-er',
-  textCls: tone === 'ok' ? 'tok' : tone === 'warn' ? 'twn' : 'ter',
-});
-
-export interface PollSchedule {
-  pollInterval?: number;
-  heartbeatInterval?: number;
-}
-
-/** Format interval seconds concisely (e.g. 60 -> "1m", 300 -> "5m", 15 -> "15s"). */
-export function formatCadence(sec?: number): string {
-  const n = Number(sec);
-  if (!Number.isFinite(n) || n <= 0) return '--';
-  if (n >= 60) return n % 60 === 0 ? `${n / 60}m` : `${Math.round((n / 60) * 10) / 10}m`;
-  return `${Math.round(n)}s`;
-}
-
-function resolvePollThresholds(schedule?: PollSchedule) {
-  const pollSec = Math.max(5, Number(schedule?.pollInterval) || 60);
-  const hbSec = Math.max(pollSec, Number(schedule?.heartbeatInterval) || Math.max(300, pollSec * 5));
-  const healthyMaxSec = Math.max(Math.round(pollSec * 1.5 + 15), 30);
-  const warnMaxSec = Math.max(Math.round(pollSec * 3.5), hbSec);
-  return { pollSec, hbSec, healthyMaxSec, warnMaxSec };
-}
-
-/** Derive passive agent health from device status, last activity, and configured poll/heartbeat schedule. */
-export function derivePollHealth(
-  device: Pick<DeviceDTO, 'status' | 'last_seen'>,
-  nowMs = Date.now(),
-  schedule?: PollSchedule,
-): PollHealth {
-  if (device.status !== 'online' && device.status !== 'busy') {
-    return pollResult(0, '离线 · 无轮询请求', 'err');
-  }
-  const { healthyMaxSec, warnMaxSec } = resolvePollThresholds(schedule);
-  const lastMs = device.last_seen ? Date.parse(device.last_seen) : Number.NaN;
-  const ageSec = Number.isNaN(lastMs) ? Number.POSITIVE_INFINITY : Math.max(0, (nowMs - lastMs) / 1000);
-  if (ageSec <= healthyMaxSec) return pollResult(100, '健康 · 轮询活跃', 'ok');
-  if (ageSec <= warnMaxSec) return pollResult(65, '延迟 · 轮询变慢', 'warn');
-  return pollResult(25, '超时 · 久未轮询', 'err');
-}
-
-/** Derive chronological (oldest->newest) N-slot polling history states for Uptime-style strip. */
-export function derivePollHealthSlots(
-  device: Pick<DeviceDTO, 'status' | 'last_seen' | 'created_at'>,
-  count = 12,
-  nowMs = Date.now(),
-  windowSec = 60,
-  heartbeatSec?: number,
-): PollSlotState[] {
-  const { pollSec: winSec, healthyMaxSec, warnMaxSec } = resolvePollThresholds({
-    pollInterval: windowSec,
-    heartbeatInterval: heartbeatSec,
-  });
-  const slots: PollSlotState[] = Array.from({ length: count }, () => 'empty');
-  const lastMs = device.last_seen ? Date.parse(device.last_seen) : Number.NaN;
-  const hasLast = Number.isFinite(lastMs);
-  if (device.status === 'offline' && !hasLast) return slots;
-
-  const createdMs = device.created_at ? Date.parse(device.created_at) : Number.NaN;
-  const lifetime = Number.isFinite(createdMs)
-    ? Math.min(count, Math.max(1, Math.ceil((nowMs - createdMs) / (winSec * 1000))))
-    : count;
-  const start = count - lifetime;
-  for (let i = start; i < count; i++) slots[i] = 'ok';
-
-  const ageSec = hasLast ? Math.max(0, (nowMs - lastMs) / 1000) : Number.POSITIVE_INFINITY;
-  if (device.status === 'offline') {
-    const missed = Math.min(lifetime, Math.max(1, Math.ceil(ageSec / winSec)));
-    for (let i = count - missed; i < count; i++) slots[i] = 'err';
-    return slots;
-  }
-
-  if (ageSec <= healthyMaxSec) return slots;
-  if (ageSec <= warnMaxSec) {
-    const missed = Math.min(lifetime, Math.max(1, Math.floor((ageSec - winSec) / winSec)));
-    for (let i = count - missed; i < count; i++) slots[i] = 'warn';
-    return slots;
-  }
-
-  const missed = Math.min(lifetime, Math.max(3, Math.floor(ageSec / winSec)));
-  const errStart = count - missed;
-  for (let i = errStart; i < count; i++) slots[i] = 'err';
-  if (lifetime > missed && errStart - 1 >= start) slots[errStart - 1] = 'warn';
-  return slots;
-}
-
-/** Show searchable modal listing all reported IPs of a host (for 50+ IP hosts). */
-export function showDeviceIpsModal(name: string, ips: string[]): void {
-  const v4Cnt = ips.filter((ip) => !ip.includes(':')).length;
-  const v6Cnt = ips.length - v4Cnt;
-  const hasBoth = v4Cnt > 0 && v6Cnt > 0;
-  let fam: 'all' | 'v4' | 'v6' = 'all';
-  let q = '';
-
-  const getMatched = () => {
-    const f = q.trim().toLowerCase();
-    return ips.filter((ip) => {
-      const isV6 = ip.includes(':');
-      if (fam === 'v4' && isV6) return false;
-      if (fam === 'v6' && !isV6) return false;
-      return !f || ip.toLowerCase().includes(f);
-    });
-  };
-  const renderList = (list: string[]) =>
-    list.length
-      ? list
-          .map(
-            (ip) =>
-              `<button type="button" class="ip-m-chip mono" data-copy-ip="${esc(ip)}" title="点击或双击复制 ${esc(ip)}"><span class="ip-m-txt">${esc(ip)}</span></button>`,
-          )
-          .join('')
-      : '<span class="mut txs">无匹配 IP 地址</span>';
-
-  const famTabs = hasBoth
-    ? `<div class="row rb wrap gxs">${tabsHtml(
-        [
-          ['all', `全部 ${ips.length}`],
-          ['v4', `IPv4 ${v4Cnt}`],
-          ['v6', `IPv6 ${v6Cnt}`],
-        ],
-        'all',
-        'data-ip-fam',
-        true,
-      )}<span class="mut t2xs num" id="ips-cnt">显示 ${ips.length} / ${ips.length}</span></div>`
-    : `<div class="row re"><span class="mut t2xs num" id="ips-cnt">显示 ${ips.length} / ${ips.length}</span></div>`;
-
-  openModal({
-    title: `${name} — IP 地址列表 (${ips.length})`,
-    wide: true,
-    bodyHtml: `<div class="ssm"><div class="search-wrap">${icons.search()}${hInp('ips-q', 'search', 'placeholder="筛选 IPv4 / IPv6..."', 'input input-pill ism')}</div>${famTabs}<div class="ip-modal-list mono" id="ips-list">${renderList(ips)}</div></div>`,
-    footerHtml: `${btn(`${icons.copy()} 复制当前 (<span id="ips-copy-n">${ips.length}</span>)`, 'id="ips-copy-all"', 'bsm bg')}${btn('关闭', 'data-close', 'bsm bp')}`,
-    onMount(panel, close) {
-      const listEl = panel.querySelector<HTMLElement>('#ips-list');
-      const cntEl = panel.querySelector<HTMLElement>('#ips-cnt');
-      const copyNEl = panel.querySelector<HTMLElement>('#ips-copy-n');
-      const refresh = () => {
-        const list = getMatched();
-        if (listEl) listEl.innerHTML = renderList(list);
-        if (cntEl) cntEl.textContent = `显示 ${list.length} / ${ips.length}`;
-        if (copyNEl) copyNEl.textContent = String(list.length);
-      };
-      on(panel, '[data-close]', close);
-      on(panel, '#ips-copy-all', () => {
-        const list = getMatched();
-        if (list.length) void copyText(list.join('\n'), `已复制 ${list.length} 个 IP`);
-      });
-      onAll(panel, '[data-ip-fam]', (b) => {
-        fam = (b.dataset.ipFam as 'all' | 'v4' | 'v6') || 'all';
-        panel.querySelectorAll('[data-ip-fam]').forEach((el) => el.classList.toggle('active', el === b));
-        refresh();
-      });
-      on(panel, '#ips-q', (el) => {
-        q = (el as HTMLInputElement).value;
-        refresh();
-      }, 'input');
-    },
-  });
-}
-
-/** Open single or bulk self-upgrade modal calling POST /api/devices/:id/upgrade. */
-export function openUpgradeDevicesModal(targets: DeviceDTO[], onDone?: () => void): void {
-  if (!targets.length) return;
-  const title = targets.length === 1 ? `升级探针 — ${targets[0].name}` : `批量升级探针 (${targets.length} 台)`;
-  formModal({
-    title,
-    formId: 'upg-dev-form',
-    submitLabel: '下发升级指令',
-    fieldsHtml:
-      `<div class="alert alert-warn">在目标主机后台静默拉取升级脚本并平滑重启探针，保留原有绑定密钥与配置。</div>` +
-      fieldHtml('upg-ver', '目标版本 (Tag)', hInp('upg-ver', 'text', 'value="latest" required placeholder="latest 或 v1.1.0"', 'input mono')) +
-      fieldHtml('upg-url', '自定义下载地址 (可选)', hInp('upg-url', 'url', 'placeholder="留空自动从 GitHub Release / 服务端拉取"', 'input mono')) +
-      `<label class="row gxs txs"><input type="checkbox" id="upg-lite"> 强制使用轻量脚本模式 (Lite)</label>`,
-    async onSubmit(panel, close) {
-      const version = val(panel, '#upg-ver') || 'latest';
-      const bin_url = val(panel, '#upg-url') || undefined;
-      const lite = Boolean((panel.querySelector('#upg-lite') as HTMLInputElement | null)?.checked);
-      const results = await Promise.allSettled(
-        targets.map((d) => api.upgradeDevice(d.id, { version, bin_url, lite })),
-      );
-      const okCnt = results.filter((r) => r.status === 'fulfilled').length;
-      const failCnt = results.length - okCnt;
-      close();
-      if (okCnt > 0) toast(`已向 ${okCnt} 台主机下发升级指令 (${version})${failCnt ? `，${failCnt} 台失败` : ''}`, failCnt ? 'warn' : 'ok');
-      else toast('升级指令下发失败', 'err');
-      onDone?.();
-    },
-  });
-}
-
-type OptCol = 'ip' | 'groups' | 'metrics';
 const DEV_COLS_KEY = 'cslite_dev_cols';
 const VALID_OPT_COLS = new Set<OptCol>(['ip', 'groups', 'metrics']);
 
@@ -390,74 +165,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
     heartbeatInterval: state.systemInfo?.heartbeat_interval,
   });
 
-  const buildRowCtx = (d: DeviceDTO) => {
-    const meta = platformMeta(d.platform);
-    const subOs = [d.os_version || meta.label, d.arch].filter(Boolean).join(' · ');
-    const sched = getSched();
-    const { pollSec: pollWinSec, hbSec: hbWinSec } = resolvePollThresholds(sched);
-    const cadenceHint = state.systemInfo
-      ? `${formatCadence(sched.pollInterval)}/${formatCadence(sched.heartbeatInterval)}`
-      : '';
-    const health = derivePollHealth(d, Date.now(), sched);
-    const ips = deviceIps(d);
-    const encId = encodeURIComponent(d.id);
-    return { meta, subOs, sched, pollWinSec, hbWinSec, cadenceHint, health, ips, encId };
-  };
-
-  const renderExpandedRow = (
-    d: DeviceDTO,
-    health: PollHealth,
-    cadenceHint: string,
-    subOs: string,
-    ips: string[],
-    encId: string,
-  ): string => {
-    const m = d.metrics;
-    const cpu = clampPercent(m?.cpu_usage ?? 0);
-    const memPct = getMemoryPercent(m);
-    const disk = clampPercent(m?.disk_usage ?? 0);
-    const verUp = [d.agent_version ? `v${d.agent_version.replace(/^v/, '')}` : '', m?.uptime ? `开机 ${formatDuration(m.uptime)}` : ''].filter(Boolean).join(' · ') || '—';
-    const ek = (l: string, v: string) => `<div class="exp-k"><span class="mut nw">${l}</span>${v}</div>`;
-    const em = (l: string, pct: number, valStr: string, tone?: 'ok') =>
-      `<div class="exp-m"><span class="mut">${l}</span>${metricBar(pct, tone)}${hMono(valStr, ' num')}</div>`;
-    const resHtml = m
-      ? em('CPU', cpu, `${cpu.toFixed(1)}%`) +
-        (m.load_avg ? ek('负载', `<span class="mono num">${esc(m.load_avg)}</span>`) : '') +
-        em('内存', memPct, m.memory_total ? `${formatMemory(m.memory_used)}/${formatMemory(m.memory_total)}` : `${memPct.toFixed(0)}%`, 'ok') +
-        em('磁盘', disk, `${disk.toFixed(0)}%`) +
-        ek('网络', `<span class="mono num">↓ ${formatRate(m.network_in)} · ↑ ${formatRate(m.network_out)}</span>`)
-      : hMs('暂无遥测快照');
-    const netHtml =
-      ek(
-        '主 IP',
-        `<span class="row gxs min-w-0">${
-          ips[0] ? ipCopyHtml(ips[0]) : '<span class="mut">—</span>'
-        }${
-          ips.length > 1
-            ? `<button type="button" class="tag tag-accent num" data-show-ips="${esc(d.id)}" title="共 ${ips.length} 个 IP · 点击查看全部">+${ips.length - 1}</button>`
-            : ''
-        }</span>`,
-      ) +
-      ek('主机名', `<span class="mono truncate" title="${esc(d.hostname || '')}">${esc(d.hostname || '—')}</span>`) +
-      ek('系统/架构', `<span class="truncate" title="${esc(subOs)}">${esc(subOs || '—')}</span>`) +
-      ek('探针/运行', `<span class="mono num">${esc(verUp)}</span>`);
-    const healthHtml =
-      ek('状态', statusBadge(d.status)) +
-      ek('轮询健康', `<span class="${health.textCls}">${esc(health.label)}</span>`) +
-      ek('调度周期', `<span class="mono num">${esc(cadenceHint || '—')}</span>`) +
-      ek('最近轮询', `<span class="mono num">${esc(formatDate(d.last_seen))}</span>`) +
-      ek('主机 ID', `<span class="mono truncate" title="${esc(d.id)}">${esc(d.id)}</span>`);
-    const footHtml =
-      `${hLnk(`#/devices/${encId}?tab=metrics&probe=1`, `${icons.activity()} 健康检测`, 'bxs bg', `data-open-dev="${esc(d.id)}"`)}` +
-      `${hLnk(`#/devices/${encId}?tab=terminal`, `${icons.console()} 在线终端`, 'bxs bg', `data-open-dev="${esc(d.id)}"`)}` +
-      `${hLnk(`#/logs?tab=health&device_id=${encId}`, `${icons.logs()} 健康日志`, 'bxs bg')}` +
-      `${btn(`${icons.download()} 升级探针`, `data-upg="${esc(d.id)}"`, 'bxs ba')}` +
-      `${btn(`${icons.key()} 安装命令`, `data-deploy="${esc(d.id)}"`, 'bxs bg')}` +
-      `${btn(`${icons.edit()} 编辑主机`, `data-edit="${esc(d.id)}"`, 'bxs bg')}` +
-      `${btn(`${icons.trash()} 删除主机`, `data-del="${esc(d.id)}"`, 'bxs bg ter')}`;
-    const colSpan = 4 + (visCols.has('ip') ? 1 : 0) + (visCols.has('groups') ? 1 : 0) + (visCols.has('metrics') ? 1 : 0);
-    return `<tr class="exp-tr" data-exp-detail="${esc(d.id)}"><td colspan="${colSpan}"><div class="exp-b"><div class="exp-g"><div class="exp-s">${hMut('资源监控', 't2xs')}${resHtml}</div><div class="exp-s">${hMut('网络与系统', 't2xs')}${netHtml}</div><div class="exp-s">${hMut('轮询与健康', 't2xs')}${healthHtml}</div></div><div class="row wrap exp-f">${footHtml}</div></div></td></tr>`;
-  };
+  const buildRowCtx = (d: DeviceDTO) => buildDeviceRowContext(d, getSched(), Boolean(state.systemInfo));
 
   const renderView = () => {
     const filtered = getFiltered();
@@ -485,77 +193,18 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
     const nowMs = Date.now();
 
     const rowsHtml = filtered
-      .map((d) => {
-        const meta = platformMeta(d.platform);
-        const subOs = [d.os_version || meta.label, d.arch].filter(Boolean).join(' · ');
-        const health = derivePollHealth(d, nowMs, sched);
-        const slots = derivePollHealthSlots(d, 60, nowMs, pollWinSec, hbWinSec);
-        const activeSlots = slots.filter((s) => s !== 'empty');
-        const availTxt = activeSlots.length
-          ? `${Math.round((activeSlots.filter((s) => s === 'ok').length / activeSlots.length) * 100)}%`
-          : '--';
-        const dots = uptimeDotsHtml(slots, {
-          label: `${health.label}${cadenceHint ? ` · 调度 ${cadenceHint}` : ''} (${formatRelativeZh(d.last_seen)})`,
-          windowSec: pollWinSec,
-        });
-        const sDot = d.status === 'online' ? 'dot-ok dot-pulse' : d.status === 'busy' ? 'dot-warn dot-pulse' : 'dot-err';
-        const sTxt = d.status === 'online' ? '在线' : d.status === 'busy' ? '执行中' : '离线';
-        const healthCell = hStk(
-          `${hRb(`<span class="row gxs"><span class="dot ${sDot}"></span><span class="${health.textCls} t2xs">${sTxt}</span>${hMs(esc(formatRelativeZh(d.last_seen)), 't2xs num')}</span>${hMs(`近 ${esc(formatCadence(60 * pollWinSec))} · ${availTxt}`, 't2xs num')}`, 'gxs')}${dots}`,
-          'sxs',
-        );
-
-        const ips = deviceIps(d);
-        const fullIpTip = ips.length > 1
-          ? `${ips.slice(0, 10).join(', ')}${ips.length > 10 ? ` (+${ips.length - 10})` : ''}`
-          : [d.ip_address, d.hostname].filter(Boolean).join(' · ') || '—';
-        const ipCell = hRow(
-          `${ips[0] ? ipCopyHtml(ips[0], 'tsm', `${fullIpTip} · 点击或双击复制`) : `<span class="ip-t mono tsm" title="${esc(fullIpTip)}">${esc(d.hostname || '—')}</span>`}${
-            ips.length > 1
-              ? `<button type="button" class="tag tag-accent num" data-show-ips="${esc(d.id)}" title="共 ${ips.length} 个 IP · 点击查看">${`+${ips.length - 1}`}</button>`
-              : ''
-          }`,
-          'gxs',
-        );
-
-        const gids = deviceGroupIds(d);
-        const grpCell = gids.length ? groupPillsHtml(gids, groupName) : hMs('—');
-        const m = d.metrics;
-        const metCell = m
-          ? hMono(`CPU ${clampPercent(m.cpu_usage).toFixed(0)}% · 内存 ${getMemoryPercent(m).toFixed(0)}%`, 'txs num')
-          : hMs('—');
-        const hostTip = [d.id, subOs].filter(Boolean).join(' · ');
-        const encId = encodeURIComponent(d.id);
-        const isExp = expandedIds.has(d.id);
-
-        const cells: Array<string | [string, string?]> = [
-          [
-            `<input type="checkbox" class="row-chk" data-id="${esc(d.id)}"${selected.has(d.id) ? ' checked' : ''} aria-label="选择 ${esc(d.name)}">`,
-            'col-chk',
-          ],
-          [
-            hRow(
-              `<button type="button" class="exp-btn chev${isExp ? '' : ' rot'}" data-exp-btn="${esc(d.id)}" aria-expanded="${isExp ? 'true' : 'false'}" title="${isExp ? '收起详情' : '展开详情'}">${icons.chevronDown()}</button><a href="#/devices/${encId}" data-open-dev="${esc(d.id)}" title="${esc(hostTip)}">${osBadge(d.platform, 'sm')}</a><a href="#/devices/${encId}" class="node-link truncate max-w-260" data-open-dev="${esc(d.id)}" title="${esc(hostTip)}"><strong>${esc(d.name)}</strong></a>`,
-              'gxs min-w-0',
-            ),
-            'col-host',
-          ],
-          [healthCell, 'col-health'],
-          ...(showIp ? [[ipCell, 'col-ip'] as [string, string]] : []),
-          ...(showGrp ? [grpCell] : []),
-          ...(showMet ? [metCell] : []),
-          [
-            `<div class="re gxs">${hLnk(`#/devices/${encId}`, icons.cog(), 'bxs ba', `data-open-dev="${esc(d.id)}" title="管理主机" aria-label="管理"`)}${hLnk(`#/devices/${encId}?tab=terminal`, icons.console(), 'bxs bg', `data-open-dev="${esc(d.id)}" title="在线终端" aria-label="终端"`)}</div>`,
-            'col-act tr',
-          ],
-        ];
-        const mainTr = hTr(
-          cells,
-          devLabels,
-          `class="dev-row${isExp ? ' is-exp' : ''}" data-exp-row="${esc(d.id)}"`,
-        );
-        return isExp ? mainTr + renderExpandedRow(d, health, cadenceHint, subOs, ips, encId) : mainTr;
-      })
+      .map((d) => renderDeviceRowHtml(d, {
+        nowMs,
+        sched,
+        pollWinSec,
+        hbWinSec,
+        cadenceHint,
+        visCols,
+        devLabels,
+        selected,
+        expandedIds,
+        groupName,
+      }))
       .join('');
 
     const statusOpts: Array<[string, string]> = [['', '全部状态'], ['online', '在线'], ['busy', '执行中'], ['offline', '已离线']];
@@ -679,7 +328,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
           const dev = devices.find((d) => d.id === id);
           if (dev) {
             const c = buildRowCtx(dev);
-            tr.insertAdjacentHTML('afterend', renderExpandedRow(dev, c.health, c.cadenceHint, c.subOs, c.ips, c.encId));
+            tr.insertAdjacentHTML('afterend', renderExpandedDeviceRow(dev, c.health, c.cadenceHint, c.subOs, c.ips, c.encId, visCols));
             const inserted = tr.nextElementSibling;
             if (inserted) bindExpRowEvents(inserted);
           }

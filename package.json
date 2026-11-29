@@ -11,7 +11,8 @@
     "dev": "npm run build:web && tsx watch server/src/entry-node.ts",
     "dev:worker": "npm run build:web && cd server && wrangler dev",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit",
-    "test": "npm run build:web && vitest run"
+    "test": "npm run build:web && vitest run",
+    "check:size": "node scripts/check-size.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.19",

@@ -530,8 +530,14 @@ export interface SystemInfoDTO {
   runtime: 'node' | 'cloudflare-worker' | 'scf' | (string & {});
   db_dialect: 'sqlite' | 'mysql';
   allow_registration: boolean;
+  allow_registration_source?: 'setting' | 'env' | 'default';
+  env_allow_registration?: boolean | null;
   heartbeat_interval: number;
+  heartbeat_interval_source?: 'setting' | 'env' | 'default';
+  env_heartbeat_interval?: number | null;
   poll_interval: number;
+  poll_interval_source?: 'setting' | 'env' | 'default';
+  env_poll_interval?: number | null;
   timezone: string;
   timezone_source?: 'setting' | 'env' | 'default';
   env_timezone?: string | null;
@@ -545,6 +551,9 @@ export interface SystemInfoDTO {
 export interface UpdateSystemSettingsRequest {
   timezone?: string | null;
   log_retention_days?: number | null;
+  heartbeat_interval?: number | null;
+  poll_interval?: number | null;
+  allow_registration?: boolean | null;
 }
 
 export interface SystemCleanupRequest {

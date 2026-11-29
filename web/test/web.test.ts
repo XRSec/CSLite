@@ -678,7 +678,11 @@ describe('build artifacts', () => {
     expect(html).toContain('表头');
     expect(html).toContain('清理日志');
     expect(html).toContain('展开全部');
-    expect(html).toContain('自定义设置');
+    expect(html).toContain('ovr-plus');
+    expect(html).toContain('tip-pop');
+    expect(html).toContain('tag-clay');
+    expect(html).toContain('info-help-btn');
+    expect(html).toContain('sys-edit-btn');
     expect(html).toContain('心跳健康上报');
     expect(html).toContain('条/页');
     expect(html).toContain('升级探针');
@@ -706,7 +710,7 @@ describe('build artifacts', () => {
     expect(scriptBody).not.toMatch(/<\/script/i);
     expect(scriptBody).not.toContain('<!--');
 
-    expect(sizeBytes).toBeLessThan(190 * 1024);
+    expect(sizeBytes).toBeLessThan(210 * 1024);
 
     const mod = (await import('../../server/src/ui-bundle')) as { UI_HTML: string };
     expect(mod.UI_HTML).toBe(html);

@@ -8,8 +8,11 @@ export interface AppConfig {
   adminUsername: string;
   adminPassword: string;
   allowRegistration: boolean;
+  envAllowRegistration?: boolean;
   heartbeatInterval: number;
+  envHeartbeatInterval?: number;
   pollInterval: number;
+  envPollInterval?: number;
   sessionTtlSeconds: number;
   cookieSecure?: boolean;
   publicBaseUrl?: string;
@@ -30,6 +33,14 @@ function parsePositiveInt(val: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function parseOptionalPositiveInt(val: string | undefined): number | undefined {
+  if (!val) return undefined;
+  const trimmed = val.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 function parseOptionalBool(val: string | undefined): boolean | undefined {
   if (val === undefined || val === '') return undefined;
   const lower = val.trim().toLowerCase();
@@ -45,7 +56,9 @@ export function buildConfig(
   env: Record<string, string | undefined>,
   runtime: RuntimeKind,
 ): AppConfig {
-  const allowReg = parseOptionalBool(env.CSLITE_ALLOW_REGISTRATION);
+  const envAllowRegistration = parseOptionalBool(env.CSLITE_ALLOW_REGISTRATION);
+  const envHeartbeatInterval = parseOptionalPositiveInt(env.CSLITE_HEARTBEAT_INTERVAL);
+  const envPollInterval = parseOptionalPositiveInt(env.CSLITE_POLL_INTERVAL);
   const publicBaseUrl =
     (env.PUBLIC_BASE_URL?.trim() || env.CSLITE_PUBLIC_BASE_URL?.trim() || '').replace(/\/+$/, '') ||
     undefined;
@@ -66,9 +79,12 @@ export function buildConfig(
     version: env.CSLITE_VERSION || '4.0.0',
     adminUsername: env.CSLITE_ADMIN_USERNAME || 'admin',
     adminPassword: env.CSLITE_ADMIN_PASSWORD || 'admin',
-    allowRegistration: allowReg ?? true,
-    heartbeatInterval: parsePositiveInt(env.CSLITE_HEARTBEAT_INTERVAL, 60),
-    pollInterval: parsePositiveInt(env.CSLITE_POLL_INTERVAL, 10),
+    allowRegistration: envAllowRegistration ?? true,
+    envAllowRegistration,
+    heartbeatInterval: envHeartbeatInterval ?? 60,
+    envHeartbeatInterval,
+    pollInterval: envPollInterval ?? 10,
+    envPollInterval,
     sessionTtlSeconds: parsePositiveInt(env.CSLITE_SESSION_TTL, 7 * 24 * 3600),
     cookieSecure: parseOptionalBool(env.CSLITE_COOKIE_SECURE),
     publicBaseUrl,

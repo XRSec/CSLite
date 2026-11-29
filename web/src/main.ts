@@ -1,7 +1,7 @@
 import { UserRole } from '../../shared/types';
 import { api, setUnauthorizedHandler } from './api';
 import { osBadge } from './components/badges';
-import { initCustomSelects, initIpCopyHandler, on } from './components/ui';
+import { initCustomSelects, initHoverTips, initIpCopyHandler, on } from './components/ui';
 import { icons } from './icons';
 import { navigate, parseHash, startRouter, type RouteMatch } from './router';
 import {
@@ -66,6 +66,7 @@ function bootstrap(): void {
   applyTheme(state.theme);
   initCustomSelects();
   initIpCopyHandler();
+  initHoverTips();
   const appRoot = document.getElementById('app');
   if (!appRoot) return;
 

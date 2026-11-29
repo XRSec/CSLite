@@ -218,7 +218,7 @@ export function createMcpServer(client: CsliteClient) {
           result: {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'cslite-mcp', version: '1.2.2' },
+            serverInfo: { name: 'cslite-mcp', version: '1.2.3' },
           },
         };
       case 'notifications/initialized':

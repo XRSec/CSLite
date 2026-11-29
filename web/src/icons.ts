@@ -35,6 +35,7 @@ export const icons = {
   chevronDown: () => svg('<path d="M6 9l6 6 6-6"/>'),
   more: () => svg('<circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/>'),
   activity: () => svg('<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'),
+  alertCircle: () => svg('<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>'),
   cpu: () => svg('<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>'),
   platform(key: CanonicalPlatform): string {
     switch (key) {

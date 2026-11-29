@@ -14,28 +14,37 @@ import {
 } from '../lib/cleanup';
 import { writeAuditLog } from '../lib/reconcile';
 import { fail, getClientIp, ok, readJsonBody } from '../lib/response';
-import { isValidTimeZone, resolveEffectiveTimeZone } from '../lib/timezone';
+import {
+  normalizeBooleanSetting,
+  normalizeHeartbeatInterval,
+  normalizePollInterval,
+  resolveRuntimeConfig,
+} from '../lib/runtime-settings';
+import { isValidTimeZone } from '../lib/timezone';
 import { requireAdmin, requireAuth, type AppEnv } from '../middleware/auth';
 
 async function buildSystemInfoDTO(driver: SqlDriver, config: AppConfig): Promise<SystemInfoDTO> {
-  const [tzInfo, retentionInfo] = await Promise.all([
-    resolveEffectiveTimeZone(driver, config),
-    resolveRetentionConfig(driver, config),
-  ]);
+  const rt = await resolveRuntimeConfig(driver, config);
   return {
     version: config.version,
     runtime: config.runtime,
     db_dialect: driver.dialect,
-    allow_registration: config.allowRegistration,
-    heartbeat_interval: config.heartbeatInterval,
-    poll_interval: config.pollInterval,
-    timezone: tzInfo.timezone,
-    timezone_source: tzInfo.source,
-    env_timezone: tzInfo.envTimezone,
-    log_retention_days: retentionInfo.retentionDays,
-    log_retention_source: retentionInfo.source,
-    env_log_retention_days: retentionInfo.envRetentionDays,
-    last_cleanup_at: retentionInfo.lastCleanupAt,
+    allow_registration: rt.allowRegistration,
+    allow_registration_source: rt.allowRegistrationSource,
+    env_allow_registration: rt.envAllowRegistration,
+    heartbeat_interval: rt.heartbeatInterval,
+    heartbeat_interval_source: rt.heartbeatIntervalSource,
+    env_heartbeat_interval: rt.envHeartbeatInterval,
+    poll_interval: rt.pollInterval,
+    poll_interval_source: rt.pollIntervalSource,
+    env_poll_interval: rt.envPollInterval,
+    timezone: rt.timezone,
+    timezone_source: rt.timezoneSource,
+    env_timezone: rt.envTimezone,
+    log_retention_days: rt.logRetentionDays,
+    log_retention_source: rt.logRetentionSource,
+    env_log_retention_days: rt.envLogRetentionDays,
+    last_cleanup_at: rt.lastCleanupAt,
     server_time: new Date().toISOString(),
   };
 }
@@ -59,11 +68,17 @@ export function createSystemRoutes(): Hono<AppEnv> {
       config.maxPayloadBytes,
     );
 
-    if (body.timezone === undefined && body.log_retention_days === undefined) {
+    if (
+      body.timezone === undefined &&
+      body.log_retention_days === undefined &&
+      body.heartbeat_interval === undefined &&
+      body.poll_interval === undefined &&
+      body.allow_registration === undefined
+    ) {
       return fail(
         c,
         ErrorCode.VALIDATION_ERROR,
-        'At least one of timezone or log_retention_days must be provided',
+        'At least one setting field must be provided',
         400,
       );
     }
@@ -121,6 +136,81 @@ export function createSystemRoutes(): Hono<AppEnv> {
           },
         );
         auditDetail.log_retention_days = days;
+      }
+    }
+
+    if (body.heartbeat_interval !== undefined) {
+      if (body.heartbeat_interval === null) {
+        stmts.push({ sql: "DELETE FROM system_settings WHERE key_name = 'heartbeat_interval'" });
+        auditDetail.heartbeat_interval = null;
+      } else {
+        const hb = normalizeHeartbeatInterval(body.heartbeat_interval);
+        if (hb === null) {
+          return fail(
+            c,
+            ErrorCode.VALIDATION_ERROR,
+            'heartbeat_interval must be an integer between 10 and 3600 seconds',
+            400,
+          );
+        }
+        stmts.push(
+          { sql: "DELETE FROM system_settings WHERE key_name = 'heartbeat_interval'" },
+          {
+            sql: "INSERT INTO system_settings (key_name, value, updated_at) VALUES ('heartbeat_interval', ?, ?)",
+            params: [String(hb), nowIso],
+          },
+        );
+        auditDetail.heartbeat_interval = hb;
+      }
+    }
+
+    if (body.poll_interval !== undefined) {
+      if (body.poll_interval === null) {
+        stmts.push({ sql: "DELETE FROM system_settings WHERE key_name = 'poll_interval'" });
+        auditDetail.poll_interval = null;
+      } else {
+        const poll = normalizePollInterval(body.poll_interval);
+        if (poll === null) {
+          return fail(
+            c,
+            ErrorCode.VALIDATION_ERROR,
+            'poll_interval must be an integer between 1 and 300 seconds',
+            400,
+          );
+        }
+        stmts.push(
+          { sql: "DELETE FROM system_settings WHERE key_name = 'poll_interval'" },
+          {
+            sql: "INSERT INTO system_settings (key_name, value, updated_at) VALUES ('poll_interval', ?, ?)",
+            params: [String(poll), nowIso],
+          },
+        );
+        auditDetail.poll_interval = poll;
+      }
+    }
+
+    if (body.allow_registration !== undefined) {
+      if (body.allow_registration === null) {
+        stmts.push({ sql: "DELETE FROM system_settings WHERE key_name = 'allow_registration'" });
+        auditDetail.allow_registration = null;
+      } else {
+        const allowReg = normalizeBooleanSetting(body.allow_registration);
+        if (allowReg === null) {
+          return fail(
+            c,
+            ErrorCode.VALIDATION_ERROR,
+            'allow_registration must be a boolean or null',
+            400,
+          );
+        }
+        stmts.push(
+          { sql: "DELETE FROM system_settings WHERE key_name = 'allow_registration'" },
+          {
+            sql: "INSERT INTO system_settings (key_name, value, updated_at) VALUES ('allow_registration', ?, ?)",
+            params: [allowReg ? 'true' : 'false', nowIso],
+          },
+        );
+        auditDetail.allow_registration = allowReg;
       }
     }
 
