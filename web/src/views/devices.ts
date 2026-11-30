@@ -37,6 +37,7 @@ import {
   type PollSchedule,
 } from '../lib/poll-health';
 import { navigate, type RouteContext } from '../router';
+import { loadCachedHealthHistory, loadFleetSnapshot, saveCachedHealthHistory } from '../lib/fleet-cache';
 import { openHostTab, registerCleanup, state, syncHostTabs, syncActiveTimeZone, toast } from '../state';
 import {
   deviceGroupIds,
@@ -76,10 +77,16 @@ function saveDevCols(cols: Set<OptCol>): void {
 }
 
 export async function renderDevices(ctx: RouteContext): Promise<void> {
-  let devices: DeviceDTO[] = [];
-  let groups: GroupDTO[] = [];
-  let healthMap = new Map<string, DeviceHealthSummaryDTO>();
-  let healthLabels: string[] = [];
+  const uid = state.user?.id;
+  const cachedSnap = loadFleetSnapshot(uid);
+  const initTz = getActiveTimeZone() || undefined;
+  const cachedHist = loadCachedHealthHistory(uid, `dash:1h:${initTz || ''}`);
+  let devices: DeviceDTO[] = cachedSnap.devices;
+  let groups: GroupDTO[] = cachedSnap.groups;
+  let healthMap = new Map<string, DeviceHealthSummaryDTO>(
+    (cachedHist?.devices ?? []).map((s) => [s.device_id, s]),
+  );
+  let healthLabels: string[] = (cachedHist?.buckets ?? []).map((b) => b.label);
   let search = '';
   let statusFilter = '';
   let platformFilter = '';
@@ -113,10 +120,11 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
     document.removeEventListener('keydown', onDocKey);
   });
 
-  const loadData = async (silent = false) => {
+  const loadData = async (silent = false, forceFull = false) => {
+    const tzParam = getActiveTimeZone() || undefined;
     try {
       const [fleet, , hist] = await Promise.all([
-        api.fetchFleet(),
+        api.fetchFleet({ forceFull }),
         state.systemInfo
           ? Promise.resolve(state.systemInfo)
           : api
@@ -127,13 +135,16 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
                 return s;
               })
               .catch(() => null),
-        api.getHealthHistory({ range: '1h', tz: getActiveTimeZone() || undefined, dense: 1 }).catch(() => null),
+        api.getHealthHistory({ range: '1h', tz: tzParam, dense: 1 }).catch(() => null),
       ]);
       if (ctx.isStale()) return;
       devices = fleet.devices;
       groups = fleet.groups;
-      healthMap = new Map((hist?.devices ?? []).map((s) => [s.device_id, s]));
-      healthLabels = (hist?.buckets ?? []).map((b) => b.label);
+      if (hist) {
+        healthMap = new Map(hist.devices.map((s) => [s.device_id, s]));
+        healthLabels = hist.buckets.map((b) => b.label);
+        saveCachedHealthHistory(state.user?.id, `dash:1h:${tzParam || ''}`, hist);
+      }
       state.devicesCache = devices;
       state.groupsCache = groups;
       syncHostTabs(devices);
@@ -382,7 +393,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
       saveDevCols(visCols);
       renderView();
     }, 'change');
-    on(r, '#dev-refresh', () => void loadData(false));
+    on(r, '#dev-refresh', () => void loadData(false, true));
     on(r, '#btn-add-device', openAddDeviceModal);
     on(r, '#emp-add-device', openAddDeviceModal);
     on(r, '#emp-clear-filter', () => {
@@ -552,5 +563,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
     });
   };
 
-  await loadData(false);
+  const hasWarmCache = devices.length > 0;
+  if (hasWarmCache) renderView();
+  await loadData(hasWarmCache);
 }

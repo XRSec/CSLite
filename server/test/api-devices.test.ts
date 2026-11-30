@@ -758,4 +758,110 @@ describe("Cslite API — Devices, Installers & Multi-Group", () => {
     expect(leftoverDg).toHaveLength(0);
   });
 
+  it('supports since incremental device sync including passive offline transitions and active_ids reconciliation', async () => {
+    const { app, driver } = await setupTestApp({ CSLITE_HEARTBEAT_INTERVAL: '60' });
+    const adminToken = (
+      await reqJson<{ session_token: string }>(app, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'admin' }),
+      })
+    ).body.data.session_token;
+
+    const d1 = (
+      await reqJson<{ id: string }>(app, '/api/devices', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'node-alpha', platform: 'linux' }),
+      })
+    ).body.data.id;
+    const d2 = (
+      await reqJson<{ id: string }>(app, '/api/devices', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'node-beta', platform: 'macos' }),
+      })
+    ).body.data.id;
+
+    // Backdate d1/d2 updated_at and give d1 a recent online heartbeat
+    const t0Ms = Date.now() - 120_000;
+    const t0Iso = new Date(t0Ms).toISOString();
+    await driver.run('UPDATE devices SET updated_at = ?, last_seen = ?, status = ? WHERE id = ?', [
+      t0Iso,
+      new Date(Date.now() - 30_000).toISOString(),
+      'online',
+      d1,
+    ]);
+    await driver.run('UPDATE devices SET updated_at = ? WHERE id = ?', [t0Iso, d2]);
+
+    const full = await reqJson<{
+      incremental: boolean;
+      server_time: string;
+      devices: Array<{ id: string }>;
+    }>(app, '/api/devices?per_page=200', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(full.body.data.incremental).toBe(false);
+    expect(full.body.data.devices).toHaveLength(2);
+    const cursor = full.body.data.server_time;
+
+    // 1. Nothing changed -> incremental returns 0 devices, 2 active_ids
+    const incEmpty = await reqJson<{
+      incremental: boolean;
+      devices: Array<{ id: string }>;
+      active_ids: string[];
+      server_time: string;
+    }>(app, `/api/devices?per_page=200&since=${encodeURIComponent(cursor)}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(incEmpty.body.data.incremental).toBe(true);
+    expect(incEmpty.body.data.devices).toHaveLength(0);
+    expect(incEmpty.body.data.active_ids?.slice().sort()).toEqual([d1, d2].sort());
+
+    // 2. Rename d2 -> only d2 is returned in incremental payload
+    await new Promise((r) => setTimeout(r, 15));
+    await reqJson(app, `/api/devices/${d2}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'node-beta-v2' }),
+    });
+    const incOne = await reqJson<{
+      devices: Array<{ id: string; name: string }>;
+      active_ids: string[];
+      server_time: string;
+    }>(app, `/api/devices?per_page=200&since=${encodeURIComponent(incEmpty.body.data.server_time)}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(incOne.body.data.devices).toHaveLength(1);
+    expect(incOne.body.data.devices[0]?.id).toBe(d2);
+    expect(incOne.body.data.devices[0]?.name).toBe('node-beta-v2');
+
+    // 3. Passive timeout on d1 (last_seen older than 3*60s=180s since cursor, without touching updated_at)
+    const staleCursor = new Date(Date.now() - 60_000).toISOString();
+    await driver.run('UPDATE devices SET last_seen = ?, updated_at = ? WHERE id = ?', [
+      new Date(Date.now() - 200_000).toISOString(),
+      t0Iso,
+      d1,
+    ]);
+    const incOffline = await reqJson<{
+      devices: Array<{ id: string; status: string }>;
+    }>(app, `/api/devices?per_page=200&since=${encodeURIComponent(staleCursor)}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const offlineD1 = incOffline.body.data.devices.find((x) => x.id === d1);
+    expect(offlineD1).toBeDefined();
+    expect(offlineD1?.status).toBe('offline');
+
+    // 4. Delete d2 -> active_ids drops d2 cleanly
+    await reqJson(app, `/api/devices/${d2}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const incAfterDel = await reqJson<{ active_ids: string[] }>(
+      app,
+      `/api/devices?per_page=200&since=${encodeURIComponent(incOne.body.data.server_time)}`,
+      { headers: { Authorization: `Bearer ${adminToken}` } },
+    );
+    expect(incAfterDel.body.data.active_ids).toEqual([d1]);
+  });
 });

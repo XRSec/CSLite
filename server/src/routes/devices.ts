@@ -242,10 +242,13 @@ export function createDeviceRoutes(): Hono<AppEnv> {
     const platformFilter = c.req.query('platform')?.trim();
     const ownerFilter = c.req.query('owner')?.trim();
     const search = c.req.query('search')?.trim();
+    const since = c.req.query('since')?.trim();
 
     const runtimeCfg = await resolveRuntimeConfig(driver, config);
     const nowMs = Date.now();
-    const cutoffIso = new Date(nowMs - getOnlineThresholdMs(runtimeCfg.heartbeatInterval)).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    const thresholdMs = getOnlineThresholdMs(runtimeCfg.heartbeatInterval);
+    const cutoffIso = new Date(nowMs - thresholdMs).toISOString();
 
     const where: string[] = [];
     const params: SqlParam[] = [];
@@ -256,6 +259,51 @@ export function createDeviceRoutes(): Hono<AppEnv> {
     } else if (ownerFilter && /^\d+$/.test(ownerFilter)) {
       where.push('owner_id = ?');
       params.push(Number.parseInt(ownerFilter, 10));
+    }
+
+    const sinceMs = since ? Date.parse(since) : Number.NaN;
+    const canIncremental =
+      Boolean(since) &&
+      Number.isFinite(sinceMs) &&
+      !statusFilter &&
+      !groupFilter &&
+      !platformFilter &&
+      !search &&
+      page === 1;
+
+    if (canIncremental) {
+      const ownerWhereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const activeRows = await driver.all<{ id: string }>(
+        `SELECT id FROM devices ${ownerWhereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      );
+      const activeIds = activeRows.map((r) => r.id);
+
+      const prevCutoffIso = new Date(sinceMs - thresholdMs - 5_000).toISOString();
+      const incWhere = [
+        ...where,
+        "(updated_at >= ? OR (last_seen != '' AND last_seen < ? AND last_seen >= ?))",
+      ];
+      const incParams: SqlParam[] = [...params, since!, cutoffIso, prevCutoffIso, limit];
+      const incRows = await driver.all<DeviceRow>(
+        `SELECT * FROM devices WHERE ${incWhere.join(' AND ')} ORDER BY created_at DESC LIMIT ?`,
+        incParams,
+      );
+      const groupMap = await loadDeviceGroupIdsMap(
+        driver,
+        incRows.map((r) => r.id),
+      );
+      return ok(c, {
+        total: activeIds.length,
+        page: 1,
+        per_page: limit,
+        devices: incRows.map((row) =>
+          toDeviceDTO(row, runtimeCfg.heartbeatInterval, nowMs, groupMap.get(row.id)),
+        ),
+        incremental: true,
+        server_time: nowIso,
+        active_ids: activeIds,
+      });
     }
 
     if (statusFilter === 'online') {
@@ -317,6 +365,8 @@ export function createDeviceRoutes(): Hono<AppEnv> {
       page,
       per_page: limit,
       devices: rows.map((row) => toDeviceDTO(row, runtimeCfg.heartbeatInterval, nowMs, groupMap.get(row.id))),
+      incremental: false,
+      server_time: nowIso,
     });
   });
 

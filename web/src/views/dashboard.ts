@@ -3,6 +3,7 @@ import { api } from '../api';
 import { bindAdaptiveDotStrips, bindUptimeTooltips, commandSourceBadge, healthTimelineHtml, metricBar, osBadge, statusBadge } from '../components/badges';
 import { btn, cardHtml, hEmp, hLnk, hMs, hRow, hStk, hTr, ipCopyHtml, kpiCardHtml, on, onAll, pageHeadHtml, tableHtml, tabsHtml } from '../components/ui';
 import { icons } from '../icons';
+import { loadCachedHealthHistory, loadFleetSnapshot, saveCachedHealthHistory } from '../lib/fleet-cache';
 import { navigate, type RouteContext } from '../router';
 import { openHostTab, state, syncActiveTimeZone, syncHostTabs, toast } from '../state';
 import {
@@ -51,10 +52,14 @@ function resolveTzParam(): string | undefined {
 
 export async function renderDashboard(ctx: RouteContext): Promise<void> {
   let range: HealthHistoryRange = loadSavedHealthRange();
-  let devices: DeviceDTO[] = [];
-  let totalDevices = 0;
+  const uid = state.user?.id;
+  const cachedSnap = loadFleetSnapshot(uid);
+  const initTz = resolveTzParam();
+  const cachedHist = loadCachedHealthHistory(uid, `dash:${range}:${initTz || ''}`);
+  let devices: DeviceDTO[] = cachedSnap.devices;
+  let totalDevices = cachedSnap.total;
   let commands: CommandDTO[] = [];
-  let healthHistory: HealthHistoryResponse | null = null;
+  let healthHistory: HealthHistoryResponse | null = cachedHist;
   let healthLoading = false;
   let healthReqSeq = 0;
 
@@ -66,11 +71,14 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
       range,
       healthHistory,
       healthLoading,
-      onRefresh: () => void loadAll(false),
+      onRefresh: () => void loadAll(false, true),
       onSelectRange: (nextRange) => {
         if (nextRange === range && healthHistory) return;
         range = nextRange;
         saveHealthRange(range);
+        const tzParam = resolveTzParam();
+        const hit = loadCachedHealthHistory(state.user?.id, `dash:${range}:${tzParam || ''}`);
+        if (hit) healthHistory = hit;
         void loadHealthOnly();
       },
     });
@@ -78,12 +86,15 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
 
   const loadHealthOnly = async () => {
     const seq = ++healthReqSeq;
-    healthLoading = true;
+    const tzParam = resolveTzParam();
+    const curRange = range;
+    healthLoading = !healthHistory;
     paintAll();
     try {
-      const next = await api.getHealthHistory({ range, tz: resolveTzParam(), dense: 1 });
+      const next = await api.getHealthHistory({ range: curRange, tz: tzParam, dense: 1 });
       if (ctx.isStale() || seq !== healthReqSeq) return;
       healthHistory = next;
+      saveCachedHealthHistory(state.user?.id, `dash:${curRange}:${tzParam || ''}`, next);
     } catch {
       if (ctx.isStale() || seq !== healthReqSeq) return;
     } finally {
@@ -94,11 +105,13 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
     }
   };
 
-  const loadAll = async (silent = false) => {
+  const loadAll = async (silent = false, forceFull = false) => {
     const seq = ++healthReqSeq;
+    const tzParam = resolveTzParam();
+    const curRange = range;
     try {
       const [fleet, cmdRes, _sys, hist] = await Promise.all([
-        api.fetchFleet(),
+        api.fetchFleet({ forceFull }),
         api.listCommands({ type: 'cron,once', per_page: 6 }),
         state.systemInfo
           ? Promise.resolve(state.systemInfo)
@@ -110,13 +123,16 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
                 return s;
               })
               .catch(() => null),
-        api.getHealthHistory({ range, tz: resolveTzParam(), dense: 1 }).catch(() => null),
+        api.getHealthHistory({ range: curRange, tz: tzParam, dense: 1 }).catch(() => null),
       ]);
       if (ctx.isStale()) return;
       devices = fleet.devices;
       totalDevices = fleet.total;
       commands = cmdRes.commands ?? [];
-      if (seq === healthReqSeq && hist) healthHistory = hist;
+      if (seq === healthReqSeq && hist) {
+        healthHistory = hist;
+        saveCachedHealthHistory(state.user?.id, `dash:${curRange}:${tzParam || ''}`, hist);
+      }
       state.devicesCache = devices;
       state.groupsCache = fleet.groups;
       syncHostTabs(devices);
@@ -126,7 +142,11 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
     }
   };
 
-  await loadAll(false);
+  const hasWarmCache = devices.length > 0 || Boolean(healthHistory);
+  if (hasWarmCache) {
+    paintAll();
+  }
+  await loadAll(hasWarmCache, false);
 }
 
 function paint(

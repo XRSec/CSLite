@@ -227,6 +227,9 @@ export interface DeviceListResponse {
   page: number;
   per_page: number;
   devices: DeviceDTO[];
+  incremental?: boolean;
+  server_time?: string;
+  active_ids?: string[];
 }
 
 export interface DeviceStatusResponse {

@@ -7,6 +7,13 @@ import { commandSourceBadge, commandSourceMeta, healthTimelineHtml, osBadge, sta
 import { networkBarChartHtml, singleBarChartHtml } from '../src/components/charts';
 import { paramsFromCreateResponse } from '../src/components/install-modal';
 import { hTr, ipCopyHtml } from '../src/components/ui';
+import {
+  clearFleetCache,
+  loadCachedHealthHistory,
+  loadFleetSnapshot,
+  mergeFleetSnapshot,
+  saveCachedHealthHistory,
+} from '../src/lib/fleet-cache';
 import { derivePollHealth, derivePollHealthSlots } from '../src/views/devices';
 import {
   applyTheme,
@@ -638,6 +645,71 @@ describe('web/src/utils', () => {
     const css = fs.readFileSync(path.join(rootDir, 'web/src/styles.css'), 'utf8');
     expect(css).toContain('.up-lg .up-dot{flex:0 0 10px;width:10px;min-width:10px;max-width:10px;height:10px;border-radius:999px}');
     expect(css).toContain('.tbl .up-dot{flex:0 0 8px;width:8px;min-width:8px;max-width:8px;height:8px;border-radius:999px}');
+  });
+
+  it('fleet-cache merges incremental device updates, reconciles active_ids deletions, detects missingIds, and isolates per-user caches', () => {
+    clearFleetCache();
+    expect(loadFleetSnapshot(1).canIncremental).toBe(false);
+
+    const d1 = { id: 'dev_1', owner_id: 1, name: 'n1', platform: 'linux', status: 'online' as const, last_seen: '2026-11-30T10:00:00Z' };
+    const d2 = { id: 'dev_2', owner_id: 1, name: 'n2', platform: 'macos', status: 'offline' as const, last_seen: '' };
+
+    const full = mergeFleetSnapshot(
+      1,
+      { total: 2, page: 1, per_page: 200, devices: [d1, d2], incremental: false, server_time: '2026-11-30T10:01:00Z' },
+      [],
+    );
+    expect(full.missingIds).toBe(false);
+    expect(full.devices.map((d) => d.id)).toEqual(['dev_1', 'dev_2']);
+    expect(loadFleetSnapshot(1).canIncremental).toBe(true);
+    expect(loadFleetSnapshot(2).devices).toEqual([]);
+
+    // Incremental update: rename dev_2 and remove dev_1 via active_ids
+    const d2Upd = { ...d2, name: 'n2-updated', status: 'online' as const };
+    const inc = mergeFleetSnapshot(1, {
+      total: 1,
+      page: 1,
+      per_page: 200,
+      devices: [d2Upd],
+      incremental: true,
+      active_ids: ['dev_2'],
+      server_time: '2026-11-30T10:02:00Z',
+    });
+    expect(inc.missingIds).toBe(false);
+    expect(inc.devices).toHaveLength(1);
+    expect(inc.devices[0]?.name).toBe('n2-updated');
+
+    // Missing ID in active_ids triggers fallback flag
+    const miss = mergeFleetSnapshot(1, {
+      total: 2,
+      page: 1,
+      per_page: 200,
+      devices: [],
+      incremental: true,
+      active_ids: ['dev_2', 'dev_unknown'],
+      server_time: '2026-11-30T10:03:00Z',
+    });
+    expect(miss.missingIds).toBe(true);
+
+    // Health history cache scoped by userId
+    saveCachedHealthHistory(1, 'dash:1h:UTC', {
+      range: '1h',
+      granularity: '5m',
+      bucket_seconds: 30,
+      timezone: 'UTC',
+      heartbeat_interval: 300,
+      poll_interval: 60,
+      generated_at: '2026-11-30T10:03:00Z',
+      overall_uptime_pct: 100,
+      buckets: [],
+      devices: [],
+    });
+    expect(loadCachedHealthHistory(1, 'dash:1h:UTC')?.overall_uptime_pct).toBe(100);
+    expect(loadCachedHealthHistory(2, 'dash:1h:UTC')).toBeNull();
+
+    clearFleetCache();
+    expect(loadFleetSnapshot(1).devices).toEqual([]);
+    expect(loadCachedHealthHistory(1, 'dash:1h:UTC')).toBeNull();
   });
 });
 

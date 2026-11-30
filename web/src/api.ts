@@ -45,6 +45,8 @@ import {
   type UserDTO,
   type UserListResponse,
 } from '../../shared/types';
+import { loadFleetSnapshot, mergeFleetSnapshot } from './lib/fleet-cache';
+import { state } from './state';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -143,7 +145,7 @@ export const api = {
     del<{ enabled: boolean }>(`/api/devices/${enc(id)}/auth-code`),
   redeemAuthCode: (code: string) =>
     post<RedeemAuthCodeResponse>('/api/auth/redeem-code', { code }),
-  listDevices: (p?: { status?: string; platform?: string; group?: string; search?: string; page?: number; per_page?: number }) =>
+  listDevices: (p?: { status?: string; platform?: string; group?: string; search?: string; page?: number; per_page?: number; since?: string }) =>
     get<DeviceListResponse>('/api/devices', p),
   getDevice: (id: string) => get<DeviceDTO>(`/api/devices/${enc(id)}`),
   updateDevice: (id: string, b: UpdateDeviceRequest) => req<DeviceDTO>(`/api/devices/${enc(id)}`, 'PATCH', b),
@@ -196,12 +198,28 @@ export const api = {
   updateSystemSettings: (b: UpdateSystemSettingsRequest) => put<SystemInfoDTO>('/api/system/settings', b),
   runSystemCleanup: (b: SystemCleanupRequest = {}) => post<SystemCleanupResponse>('/api/system/cleanup', b),
   getHealth: () => get<unknown>('/health', undefined, true),
-  async fetchFleet(): Promise<{ devices: DeviceDTO[]; groups: GroupDTO[]; total: number }> {
+  async fetchFleet(opts?: { forceFull?: boolean }): Promise<{ devices: DeviceDTO[]; groups: GroupDTO[]; total: number; incremental?: boolean }> {
+    const uid = state.user?.id;
+    const snap = loadFleetSnapshot(uid);
+    const useInc = !opts?.forceFull && snap.canIncremental;
     const [devRes, groups] = await Promise.all([
-      get<DeviceListResponse>('/api/devices', { per_page: 200 }),
-      api.listGroups().catch(() => [] as GroupDTO[]),
+      get<DeviceListResponse>('/api/devices', {
+        per_page: 200,
+        since: useInc ? snap.syncCursor : undefined,
+      }),
+      api.listGroups().catch(() => snap.groups),
     ]);
-    const devices = devRes.devices ?? [];
-    return { devices, groups, total: devRes.total ?? devices.length };
+    let merged = mergeFleetSnapshot(uid, devRes, groups);
+    if (merged.missingIds) {
+      const fullRes = await get<DeviceListResponse>('/api/devices', { per_page: 200 });
+      merged = mergeFleetSnapshot(uid, fullRes, groups);
+      return { devices: merged.devices, groups: merged.groups, total: merged.total, incremental: false };
+    }
+    return {
+      devices: merged.devices,
+      groups: merged.groups,
+      total: merged.total,
+      incremental: Boolean(devRes.incremental),
+    };
   },
 };

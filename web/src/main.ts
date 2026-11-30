@@ -3,6 +3,7 @@ import { api, setUnauthorizedHandler } from './api';
 import { osBadge } from './components/badges';
 import { initCodeCopyHandler, initCustomSelects, initHoverTips, initIpCopyHandler, on } from './components/ui';
 import { icons } from './icons';
+import { clearFleetCache } from './lib/fleet-cache';
 import { navigate, parseHash, startRouter, type RouteMatch } from './router';
 import {
   applyTheme,
@@ -165,6 +166,7 @@ function bootstrap(): void {
     state.user = null;
     state.mintedKeys = {};
     clearCachedDeployKey();
+    clearFleetCache();
     clearHostTabs();
     navigate('/login');
   };
