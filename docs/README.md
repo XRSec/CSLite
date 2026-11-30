@@ -7,7 +7,7 @@
 English | [简体中文](./README.zh-CN.md)
 
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.5-339933?logo=node.js&logoColor=white)](#prerequisites)
-[![Go](https://img.shields.io/badge/Go-%3E%3D1.24-00ADD8?logo=go&logoColor=white)](#prerequisites)
+[![Rust](https://img.shields.io/badge/Rust-stable-000000?logo=rust&logoColor=white)](#prerequisites)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Hono-3178C6?logo=typescript&logoColor=white)](#architecture-highlights)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
 
@@ -17,7 +17,7 @@ English | [简体中文](./README.zh-CN.md)
 
 ---
 
-CSLite is built for resource-constrained nodes and serverless environments — zero Redis, zero external message queues. Its portable Web Standards server (`TypeScript + Hono`) deploys identically to **Node.js**, **Cloudflare Workers + D1**, and **Tencent Cloud SCF**, while cross-platform agents run smoothly on **Linux**, **OpenWrt** (both static Go binary and BusyBox POSIX Lite shell), **Alpine**, **macOS**, **Windows**, and **Android (Termux)**.
+CSLite is built for resource-constrained nodes and serverless environments — zero Redis, zero external message queues. Its portable Web Standards server (`TypeScript + Hono`) deploys identically to **Node.js**, **Cloudflare Workers + D1**, and **Tencent Cloud SCF**, while cross-platform agents run smoothly on **Linux**, **OpenWrt** (both static Rust binary and BusyBox POSIX Lite shell), **Alpine**, **macOS**, **Windows**, and **Android (Termux)**.
 
 ---
 

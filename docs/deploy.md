@@ -330,11 +330,11 @@ sh agent/scripts/install.sh \
 
 ---
 
-### 4.3 OpenWrt（Go 全量版 / BusyBox Lite 版 / `.ipk`）
+### 4.3 OpenWrt（Rust 全量版 / BusyBox Lite 版 / `.ipk`）
 
 OpenWrt `/var` 属于内存 tmpfs，Agent 会自动将配置与设备状态持久化到 `/etc/cslite-agent/` 下，重启不丢失。
 
-#### 方案 A：Go 全量静态二进制（`procd` 服务）
+#### 方案 A：Rust 全量静态二进制（`procd` 服务）
 
 ```bash
 # 上传对应架构二进制到 /usr/bin/cslite-agent 并赋予执行权限
@@ -380,7 +380,7 @@ uci commit cslite-agent
 # 仅构建架构无关的 Lite .ipk -> dist/openwrt/cslite-agent-lite_<ver>_all.ipk
 make build-openwrt-ipk
 
-# 同时构建指定架构的 Go 全量 .ipk（示例：mipsel_24kc）
+# 同时构建指定架构的 Rust 全量 .ipk（示例：mipsel_24kc）
 make build-agent-all
 make build-openwrt-ipk \
   AGENT_BIN=dist/agent/cslite-agent-linux-mipsle \

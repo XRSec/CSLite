@@ -7,7 +7,7 @@
 [English](./README.md) | 简体中文
 
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.5-339933?logo=node.js&logoColor=white)](#1-环境准备)
-[![Go](https://img.shields.io/badge/Go-%3E%3D1.24-00ADD8?logo=go&logoColor=white)](#1-环境准备)
+[![Rust](https://img.shields.io/badge/Rust-stable-000000?logo=rust&logoColor=white)](#1-环境准备)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Hono-3178C6?logo=typescript&logoColor=white)](#设计摘要)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
 
@@ -17,7 +17,7 @@
 
 ---
 
-CSLite 面向资源受限设备与无服务器（Serverless）场景打造：零 Redis、零消息队列。服务端采用纯 Web Standards 架构（`TypeScript + Hono`），可无缝部署至 **Node.js**、**Cloudflare Workers + D1** 与 **腾讯云 SCF**；客户端探针同时提供静态 Go 全量版与轻量脚本版，全面适配 **Linux**、**OpenWrt**、**Alpine**、**macOS**、**Windows** 与 **Android（Termux）**。
+CSLite 面向资源受限设备与无服务器（Serverless）场景打造：零 Redis、零消息队列。服务端采用纯 Web Standards 架构（`TypeScript + Hono`），可无缝部署至 **Node.js**、**Cloudflare Workers + D1** 与 **腾讯云 SCF**；客户端探针同时提供原生 Rust 全量版与轻量脚本版，全面适配 **Linux**、**OpenWrt**、**Alpine**、**macOS**、**Windows** 与 **Android（Termux）**。
 
 ---
 

@@ -38,7 +38,7 @@
 
 ### `POST /api/devices` — 预创建设备
 
-创建设备槽位并返回适用于 **Linux**、**OpenWrt (Go)**、**OpenWrt (Lite)**、**macOS** 与 **Windows** 的安装命令。
+创建设备槽位并返回适用于 **Linux**、**OpenWrt (Rust)**、**OpenWrt (Lite)**、**macOS** 与 **Windows** 的安装命令。
 
 **请求参数**：
 
