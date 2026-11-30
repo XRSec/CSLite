@@ -3,26 +3,30 @@ import { api, ApiError } from '../api';
 import { platformBadge, statusBadge } from '../components/badges';
 import { btn, confirmModal, fieldHtml, formModal, hCard, hEmp, hInp, hLnk, hMut, hRb, hRow, on, onAll, pageHeadHtml, targetItemHtml, val } from '../components/ui';
 import { icons } from '../icons';
+import { loadFleetSnapshot } from '../lib/fleet-cache';
 import type { RouteContext } from '../router';
 import { openModal, state, toast } from '../state';
 import { deviceGroupIds, esc, formatDate } from '../utils';
 import { groupToneClass } from './devices';
 
 export async function renderGroups(ctx: RouteContext): Promise<void> {
-  let groups: GroupDTO[] = [];
-  let devices: DeviceDTO[] = [];
+  const snap = loadFleetSnapshot(state.user?.id);
+  let groups: GroupDTO[] = snap.groups;
+  let devices: DeviceDTO[] = snap.devices;
+  let hadPaint = false;
 
-  const load = async () => {
+  const load = async (silent = false) => {
     try {
       const fleet = await api.fetchFleet();
       if (ctx.isStale()) return;
+      const changed = !hadPaint || fleet.structureChanged || fleet.groupsChanged || fleet.changedIds.length > 0;
       groups = fleet.groups;
       devices = fleet.devices;
       state.groupsCache = groups;
       state.devicesCache = devices;
-      paint();
+      if (changed) paint();
     } catch (err) {
-      if (!ctx.isStale()) toast(err instanceof ApiError ? err.message : '加载分组失败', 'err');
+      if (!silent && !ctx.isStale()) toast(err instanceof ApiError ? err.message : '加载分组失败', 'err');
     }
   };
 
@@ -33,6 +37,7 @@ export async function renderGroups(ctx: RouteContext): Promise<void> {
   };
 
   const paint = () => {
+    hadPaint = true;
     const cardsHtml = !groups.length
       ? hCard(hEmp('暂无主机分组，点击右上角“新建分组”开始整理设备。'))
       : `<div class="cards-grid">${groups
@@ -176,5 +181,7 @@ export async function renderGroups(ctx: RouteContext): Promise<void> {
     });
   };
 
-  await load();
+  const hasWarm = groups.length > 0 || devices.length > 0;
+  if (hasWarm) paint();
+  await load(hasWarm);
 }

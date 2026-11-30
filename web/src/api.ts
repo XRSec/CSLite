@@ -198,7 +198,15 @@ export const api = {
   updateSystemSettings: (b: UpdateSystemSettingsRequest) => put<SystemInfoDTO>('/api/system/settings', b),
   runSystemCleanup: (b: SystemCleanupRequest = {}) => post<SystemCleanupResponse>('/api/system/cleanup', b),
   getHealth: () => get<unknown>('/health', undefined, true),
-  async fetchFleet(opts?: { forceFull?: boolean }): Promise<{ devices: DeviceDTO[]; groups: GroupDTO[]; total: number; incremental?: boolean }> {
+  async fetchFleet(opts?: { forceFull?: boolean }): Promise<{
+    devices: DeviceDTO[];
+    groups: GroupDTO[];
+    total: number;
+    incremental?: boolean;
+    changedIds: string[];
+    structureChanged: boolean;
+    groupsChanged: boolean;
+  }> {
     const uid = state.user?.id;
     const snap = loadFleetSnapshot(uid);
     const useInc = !opts?.forceFull && snap.canIncremental;
@@ -213,13 +221,24 @@ export const api = {
     if (merged.missingIds) {
       const fullRes = await get<DeviceListResponse>('/api/devices', { per_page: 200 });
       merged = mergeFleetSnapshot(uid, fullRes, groups);
-      return { devices: merged.devices, groups: merged.groups, total: merged.total, incremental: false };
+      return {
+        devices: merged.devices,
+        groups: merged.groups,
+        total: merged.total,
+        incremental: false,
+        changedIds: merged.changedIds,
+        structureChanged: merged.structureChanged,
+        groupsChanged: merged.groupsChanged,
+      };
     }
     return {
       devices: merged.devices,
       groups: merged.groups,
       total: merged.total,
       incremental: Boolean(devRes.incremental),
+      changedIds: merged.changedIds,
+      structureChanged: merged.structureChanged,
+      groupsChanged: merged.groupsChanged,
     };
   },
 };

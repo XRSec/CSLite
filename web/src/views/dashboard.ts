@@ -3,7 +3,7 @@ import { api } from '../api';
 import { bindAdaptiveDotStrips, bindUptimeTooltips, commandSourceBadge, healthTimelineHtml, metricBar, osBadge, statusBadge } from '../components/badges';
 import { btn, cardHtml, hEmp, hLnk, hMs, hRow, hStk, hTr, ipCopyHtml, kpiCardHtml, on, onAll, pageHeadHtml, tableHtml, tabsHtml } from '../components/ui';
 import { icons } from '../icons';
-import { loadCachedHealthHistory, loadFleetSnapshot, saveCachedHealthHistory } from '../lib/fleet-cache';
+import { createRef, loadCachedHealthHistory, loadFleetSnapshot, saveCachedHealthHistory } from '../lib/fleet-cache';
 import { navigate, type RouteContext } from '../router';
 import { openHostTab, state, syncActiveTimeZone, syncHostTabs, toast } from '../state';
 import {
@@ -56,29 +56,36 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
   const cachedSnap = loadFleetSnapshot(uid);
   const initTz = resolveTzParam();
   const cachedHist = loadCachedHealthHistory(uid, `dash:${range}:${initTz || ''}`);
-  let devices: DeviceDTO[] = cachedSnap.devices;
-  let totalDevices = cachedSnap.total;
-  let commands: CommandDTO[] = [];
-  let healthHistory: HealthHistoryResponse | null = cachedHist;
+  const devicesRef = createRef<DeviceDTO[]>(cachedSnap.devices);
+  const totalRef = createRef<number>(cachedSnap.total);
+  const commandsRef = createRef<CommandDTO[]>([]);
+  const healthRef = createRef<HealthHistoryResponse | null>(cachedHist);
   let healthLoading = false;
   let healthReqSeq = 0;
+  let hadPaint = false;
+  let lastCmdSig = '[]';
+  let lastHistSig = cachedHist ? JSON.stringify(cachedHist) : '';
 
   const paintAll = () => {
+    hadPaint = true;
     paint(ctx.root, {
-      devices,
-      totalDevices,
-      commands,
+      devices: devicesRef.value,
+      totalDevices: totalRef.value,
+      commands: commandsRef.value,
       range,
-      healthHistory,
+      healthHistory: healthRef.value,
       healthLoading,
       onRefresh: () => void loadAll(false, true),
       onSelectRange: (nextRange) => {
-        if (nextRange === range && healthHistory) return;
+        if (nextRange === range && healthRef.value) return;
         range = nextRange;
         saveHealthRange(range);
         const tzParam = resolveTzParam();
         const hit = loadCachedHealthHistory(state.user?.id, `dash:${range}:${tzParam || ''}`);
-        if (hit) healthHistory = hit;
+        if (hit) {
+          healthRef.value = hit;
+          lastHistSig = JSON.stringify(hit);
+        }
         void loadHealthOnly();
       },
     });
@@ -88,19 +95,28 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
     const seq = ++healthReqSeq;
     const tzParam = resolveTzParam();
     const curRange = range;
-    healthLoading = !healthHistory;
+    healthLoading = !healthRef.value;
     paintAll();
+    let changedInReq = false;
     try {
       const next = await api.getHealthHistory({ range: curRange, tz: tzParam, dense: 1 });
       if (ctx.isStale() || seq !== healthReqSeq) return;
-      healthHistory = next;
-      saveCachedHealthHistory(state.user?.id, `dash:${curRange}:${tzParam || ''}`, next);
+      const nextSig = JSON.stringify(next);
+      if (nextSig !== lastHistSig) {
+        changedInReq = true;
+        healthRef.value = next;
+        lastHistSig = nextSig;
+        saveCachedHealthHistory(state.user?.id, `dash:${curRange}:${tzParam || ''}`, next);
+      }
     } catch {
       if (ctx.isStale() || seq !== healthReqSeq) return;
     } finally {
       if (!ctx.isStale() && seq === healthReqSeq) {
+        const wasLoading = healthLoading;
         healthLoading = false;
-        paintAll();
+        if (wasLoading || changedInReq) {
+          paintAll();
+        }
       }
     }
   };
@@ -126,23 +142,41 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
         api.getHealthHistory({ range: curRange, tz: tzParam, dense: 1 }).catch(() => null),
       ]);
       if (ctx.isStale()) return;
-      devices = fleet.devices;
-      totalDevices = fleet.total;
-      commands = cmdRes.commands ?? [];
+
+      const nextCmds = cmdRes.commands ?? [];
+      const nextCmdSig = JSON.stringify(nextCmds);
+      const cmdsChanged = nextCmdSig !== lastCmdSig;
+      const fleetChanged =
+        !hadPaint || fleet.structureChanged || fleet.groupsChanged || fleet.changedIds.length > 0;
+
+      let histChanged = false;
       if (seq === healthReqSeq && hist) {
-        healthHistory = hist;
-        saveCachedHealthHistory(state.user?.id, `dash:${curRange}:${tzParam || ''}`, hist);
+        const nextHistSig = JSON.stringify(hist);
+        if (nextHistSig !== lastHistSig) {
+          histChanged = true;
+          lastHistSig = nextHistSig;
+          healthRef.value = hist;
+          saveCachedHealthHistory(state.user?.id, `dash:${curRange}:${tzParam || ''}`, hist);
+        }
       }
-      state.devicesCache = devices;
+
+      devicesRef.value = fleet.devices;
+      totalRef.value = fleet.total;
+      commandsRef.value = nextCmds;
+      lastCmdSig = nextCmdSig;
+      state.devicesCache = fleet.devices;
       state.groupsCache = fleet.groups;
-      syncHostTabs(devices);
-      paintAll();
+      syncHostTabs(fleet.devices);
+
+      if (fleetChanged || cmdsChanged || histChanged) {
+        paintAll();
+      }
     } catch (err) {
       if (!silent && !ctx.isStale()) toast(err instanceof Error ? err.message : '加载总览数据失败', 'err');
     }
   };
 
-  const hasWarmCache = devices.length > 0 || Boolean(healthHistory);
+  const hasWarmCache = devicesRef.value.length > 0 || Boolean(healthRef.value);
   if (hasWarmCache) {
     paintAll();
   }

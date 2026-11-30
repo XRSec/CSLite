@@ -1,6 +1,6 @@
 import type { DeviceDTO, DeviceHealthSummaryDTO, GroupDTO, PlatformType } from '../../../shared/types';
 import { api, ApiError } from '../api';
-import { bindAdaptiveDotStrips, type PollSlotState } from '../components/badges';
+import { bindAdaptiveDotStrips, fitAdaptiveDotStrips, type PollSlotState } from '../components/badges';
 import { openUpgradeDevicesModal, showDeviceIpsModal } from '../components/device-modals';
 import { buildDeviceRowContext, renderDeviceRowHtml, renderExpandedDeviceRow, type OptCol } from '../components/device-row';
 import { paramsFromCreateResponse, showInstallModal } from '../components/install-modal';
@@ -37,7 +37,7 @@ import {
   type PollSchedule,
 } from '../lib/poll-health';
 import { navigate, type RouteContext } from '../router';
-import { loadCachedHealthHistory, loadFleetSnapshot, saveCachedHealthHistory } from '../lib/fleet-cache';
+import { createRef, loadCachedHealthHistory, loadFleetSnapshot, saveCachedHealthHistory } from '../lib/fleet-cache';
 import { openHostTab, registerCleanup, state, syncHostTabs, syncActiveTimeZone, toast } from '../state';
 import {
   deviceGroupIds,
@@ -81,12 +81,16 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
   const cachedSnap = loadFleetSnapshot(uid);
   const initTz = getActiveTimeZone() || undefined;
   const cachedHist = loadCachedHealthHistory(uid, `dash:1h:${initTz || ''}`);
-  let devices: DeviceDTO[] = cachedSnap.devices;
-  let groups: GroupDTO[] = cachedSnap.groups;
+  const devicesRef = createRef<DeviceDTO[]>(cachedSnap.devices);
+  const groupsRef = createRef<GroupDTO[]>(cachedSnap.groups);
+  let devices: DeviceDTO[] = devicesRef.value;
+  let groups: GroupDTO[] = groupsRef.value;
   let healthMap = new Map<string, DeviceHealthSummaryDTO>(
     (cachedHist?.devices ?? []).map((s) => [s.device_id, s]),
   );
   let healthLabels: string[] = (cachedHist?.buckets ?? []).map((b) => b.label);
+  let lastHistSig = cachedHist ? JSON.stringify(cachedHist) : '';
+  let hadPaint = false;
   let search = '';
   let statusFilter = '';
   let platformFilter = '';
@@ -138,20 +142,35 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
         api.getHealthHistory({ range: '1h', tz: tzParam, dense: 1 }).catch(() => null),
       ]);
       if (ctx.isStale()) return;
+
+      let histChanged = false;
+      if (hist) {
+        const nextHistSig = JSON.stringify(hist);
+        if (nextHistSig !== lastHistSig) {
+          histChanged = true;
+          lastHistSig = nextHistSig;
+          healthMap = new Map(hist.devices.map((s) => [s.device_id, s]));
+          healthLabels = hist.buckets.map((b) => b.label);
+          saveCachedHealthHistory(state.user?.id, `dash:1h:${tzParam || ''}`, hist);
+        }
+      }
+
+      devicesRef.value = fleet.devices;
+      groupsRef.value = fleet.groups;
       devices = fleet.devices;
       groups = fleet.groups;
-      if (hist) {
-        healthMap = new Map(hist.devices.map((s) => [s.device_id, s]));
-        healthLabels = hist.buckets.map((b) => b.label);
-        saveCachedHealthHistory(state.user?.id, `dash:1h:${tzParam || ''}`, hist);
-      }
       state.devicesCache = devices;
       state.groupsCache = groups;
       syncHostTabs(devices);
       const validIds = new Set(devices.map((d) => d.id));
       for (const id of Array.from(selected)) if (!validIds.has(id)) selected.delete(id);
       for (const id of Array.from(expandedIds)) if (!validIds.has(id)) expandedIds.delete(id);
-      renderView();
+
+      if (!hadPaint || fleet.structureChanged || fleet.groupsChanged || histChanged) {
+        renderView();
+      } else if (fleet.changedIds.length > 0) {
+        patchRows(fleet.changedIds);
+      }
     } catch (err) {
       if (!silent && !ctx.isStale()) toast(err instanceof ApiError ? err.message : '加载主机列表失败', 'err');
     }
@@ -184,46 +203,40 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
 
   const buildRowCtx = (d: DeviceDTO) => buildDeviceRowContext(d, getSched(), Boolean(state.systemInfo));
 
-  const renderView = () => {
-    const filtered = getFiltered();
-    const allChecked = filtered.length > 0 && filtered.every((d) => selected.has(d.id));
-    const allExp = filtered.length > 0 && filtered.every((d) => expandedIds.has(d.id));
-    const onlineCount = devices.filter((d) => d.status === 'online').length;
+  const buildRowOpts = () => {
     const sched = getSched();
     const { pollSec: pollWinSec, hbSec: hbWinSec } = resolvePollThresholds(sched);
     const showIp = visCols.has('ip');
     const showGrp = visCols.has('groups');
     const showMet = visCols.has('metrics');
+    return {
+      nowMs: Date.now(),
+      sched,
+      pollWinSec,
+      hbWinSec,
+      cadenceHint: state.systemInfo ? `${formatCadence(sched.pollInterval)}/${formatCadence(sched.heartbeatInterval)}` : '',
+      visCols,
+      devLabels: ['', '主机', '轮询健康值', ...(showIp ? ['IP'] : []), ...(showGrp ? ['分组'] : []), ...(showMet ? ['资源负载'] : []), ''],
+      selected,
+      expandedIds,
+      groupName,
+      histLabels: healthLabels,
+    };
+  };
+
+  const renderView = () => {
+    const filtered = getFiltered();
+    const allChecked = filtered.length > 0 && filtered.every((d) => selected.has(d.id));
+    const allExp = filtered.length > 0 && filtered.every((d) => expandedIds.has(d.id));
+    const onlineCount = devices.filter((d) => d.status === 'online').length;
+    const rowCfg = buildRowOpts();
+    const showIp = visCols.has('ip');
+    const showGrp = visCols.has('groups');
+    const showMet = visCols.has('metrics');
     const isSlim = !showIp && !showGrp && !showMet;
-    const devLabels = [
-      '',
-      '主机',
-      '轮询健康值',
-      ...(showIp ? ['IP'] : []),
-      ...(showGrp ? ['分组'] : []),
-      ...(showMet ? ['资源负载'] : []),
-      '',
-    ];
-    const cadenceHint = state.systemInfo
-      ? `${formatCadence(sched.pollInterval)}/${formatCadence(sched.heartbeatInterval)}`
-      : '';
-    const nowMs = Date.now();
 
     const rowsHtml = filtered
-      .map((d) => renderDeviceRowHtml(d, {
-        nowMs,
-        sched,
-        pollWinSec,
-        hbWinSec,
-        cadenceHint,
-        visCols,
-        devLabels,
-        selected,
-        expandedIds,
-        groupName,
-        histSummary: healthMap.get(d.id),
-        histLabels: healthLabels,
-      }))
+      .map((d) => renderDeviceRowHtml(d, { ...rowCfg, histSummary: healthMap.get(d.id) }))
       .join('');
 
     const statusOpts: Array<[string, string]> = [['', '全部状态'], ['online', '在线'], ['busy', '执行中'], ['offline', '已离线']];
@@ -247,7 +260,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
     );
 
     ctx.root.innerHTML =
-      `<div class="card tb-c"><div class="toolbar"><div class="search-wrap">${icons.search()}${hInp('f-search', 'search', `placeholder="搜索主机名 / IP / ID..." value="${esc(search)}"`, 'input input-pill ism')}</div>${selectHtml('f-platform', platOpts, platformFilter)}${selectHtml('f-group', grpOpts, groupFilter)}${selectHtml('f-status', statusOpts, statusFilter)}<span class="count-pill num">共 ${esc(filtered.length)}${filtered.length !== devices.length ? ` / ${esc(devices.length)}` : ''} 台主机 · <span class="tok">${esc(onlineCount)} 在线</span></span>${hRow(`${filtered.length ? btn(allExp ? '收起全部' : '展开全部', 'id="dev-toggle-all"', 'bsm bg') : ''}<div class="col-pick">${btn(`${icons.settings()} 表头`, `id="dev-cols-btn" aria-haspopup="true" aria-expanded="${colsOpen ? 'true' : 'false'}" title="自定义显示列"`, 'bsm bg')}<div id="dev-cols-pop" class="csel-pop col-pop${colsOpen ? '' : ' hidden'}"><div class="col-pop-hd">自定义表头列</div>${colOptsHtml}</div></div>${btn(`${icons.refresh()} 刷新`, 'id="dev-refresh" title="刷新列表"', 'bsm bg')}${btn(`${icons.plus()} 绑定主机`, 'id="btn-add-device"', 'bsm bp')}`, 'gxs ml-auto')}</div>` +
+      `<div class="card tb-c"><div class="toolbar"><div class="search-wrap">${icons.search()}${hInp('f-search', 'search', `placeholder="搜索主机名 / IP / ID..." value="${esc(search)}"`, 'input input-pill ism')}</div>${selectHtml('f-platform', platOpts, platformFilter)}${selectHtml('f-group', grpOpts, groupFilter)}${selectHtml('f-status', statusOpts, statusFilter)}<span class="count-pill num" id="dev-count-pill">共 ${esc(filtered.length)}${filtered.length !== devices.length ? ` / ${esc(devices.length)}` : ''} 台主机 · <span class="tok">${esc(onlineCount)} 在线</span></span>${hRow(`${filtered.length ? btn(allExp ? '收起全部' : '展开全部', 'id="dev-toggle-all"', 'bsm bg') : ''}<div class="col-pick">${btn(`${icons.settings()} 表头`, `id="dev-cols-btn" aria-haspopup="true" aria-expanded="${colsOpen ? 'true' : 'false'}" title="自定义显示列"`, 'bsm bg')}<div id="dev-cols-pop" class="csel-pop col-pop${colsOpen ? '' : ' hidden'}"><div class="col-pop-hd">自定义表头列</div>${colOptsHtml}</div></div>${btn(`${icons.refresh()} 刷新`, 'id="dev-refresh" title="刷新列表"', 'bsm bg')}${btn(`${icons.plus()} 绑定主机`, 'id="btn-add-device"', 'bsm bp')}`, 'gxs ml-auto')}</div>` +
       (selected.size > 0
         ? `<div class="bulk-bar"><span class="tsm">已选 <strong class="num">${selected.size}</strong> 台主机</span>${hRw(`${selectHtml('bulk-grp-sel', bulkGrpOpts, bulkGroupTarget, 'input ixs')}${btn('应用分组', 'id="bulk-grp-apply"', 'bxs bg')}${btn(`${icons.console()} 批量执行`, 'id="bulk-console"', 'bxs ba')}${btn(`${icons.download()} 批量升级`, 'id="bulk-upgrade"', 'bxs bg')}${btn(`${icons.trash()} 批量删除`, 'id="bulk-delete"', 'bxs be')}${btn('清空', 'id="bulk-clear"', 'bxs bg')}`)}</div>`
         : '') +
@@ -271,8 +284,140 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
           : emptyHtml
       }</div>`;
 
+    hadPaint = true;
     bindEvents(filtered);
     bindAdaptiveDotStrips(ctx.root);
+  };
+
+  const syncToggleAllBtn = (filtered = getFiltered()) => {
+    const b = ctx.root.querySelector('#dev-toggle-all');
+    if (b) {
+      const allNow = filtered.length > 0 && filtered.every((d) => expandedIds.has(d.id));
+      b.textContent = allNow ? '收起全部' : '展开全部';
+    }
+  };
+
+  const setRowExpanded = (id: string, nextOpen: boolean) => {
+    const tr = Array.from(ctx.root.querySelectorAll<HTMLElement>('[data-exp-row]')).find(
+      (el) => el.dataset.expRow === id,
+    );
+    if (!tr) return;
+    const existingExp =
+      tr.nextElementSibling?.matches('tr.exp-tr') &&
+      (tr.nextElementSibling as HTMLElement).dataset.expDetail === id
+        ? (tr.nextElementSibling as HTMLElement)
+        : null;
+    const expBtn = tr.querySelector<HTMLElement>('.exp-btn');
+    if (nextOpen) {
+      expandedIds.add(id);
+      tr.classList.add('is-exp');
+      expBtn?.classList.remove('rot');
+      expBtn?.setAttribute('aria-expanded', 'true');
+      if (expBtn) expBtn.title = '收起详情';
+      if (!existingExp) {
+        const dev = devices.find((d) => d.id === id);
+        if (dev) {
+          const c = buildRowCtx(dev);
+          tr.insertAdjacentHTML('afterend', renderExpandedDeviceRow(dev, c.health, c.cadenceHint, c.subOs, c.ips, c.encId, visCols));
+          const inserted = tr.nextElementSibling;
+          if (inserted) bindExpRowEvents(inserted);
+        }
+      }
+    } else {
+      expandedIds.delete(id);
+      tr.classList.remove('is-exp');
+      expBtn?.classList.add('rot');
+      expBtn?.setAttribute('aria-expanded', 'false');
+      if (expBtn) expBtn.title = '展开详情';
+      existingExp?.remove();
+    }
+  };
+
+  const toggleExpand = (id?: string) => {
+    if (!id) return;
+    setRowExpanded(id, !expandedIds.has(id));
+    syncToggleAllBtn();
+  };
+
+  const bindRowScope = (scope: ParentNode) => {
+    bindExpRowEvents(scope);
+    onAll(scope, '[data-exp-btn]', (el, ev) => {
+      ev.stopPropagation();
+      toggleExpand(el.dataset.expBtn);
+    });
+    onAll(scope, '[data-exp-row]', (el, ev) => {
+      if ((ev.target as HTMLElement | null)?.closest('a,button,input,label')) return;
+      toggleExpand(el.dataset.expRow);
+    });
+    if (scope instanceof Element && scope.matches('[data-exp-row]')) {
+      scope.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement | null)?.closest('a,button,input,label')) return;
+        toggleExpand((scope as HTMLElement).dataset.expRow);
+      });
+    }
+  };
+
+  const patchRows = (changedIds: string[]) => {
+    if (!hadPaint || statusFilter || groupFilter || search) {
+      renderView();
+      return;
+    }
+    const filtered = getFiltered();
+    const byId = new Map(filtered.map((d) => [d.id, d]));
+    const rowsById = new Map<string, HTMLElement>();
+    ctx.root.querySelectorAll<HTMLElement>('[data-exp-row]').forEach((el) => {
+      if (el.dataset.expRow) rowsById.set(el.dataset.expRow, el);
+    });
+    for (const id of changedIds) {
+      if (!byId.has(id) || !rowsById.has(id)) {
+        renderView();
+        return;
+      }
+    }
+
+    const countPill = ctx.root.querySelector('#dev-count-pill');
+    if (countPill) {
+      const onlineCount = devices.filter((d) => d.status === 'online').length;
+      countPill.innerHTML = `共 ${esc(filtered.length)}${filtered.length !== devices.length ? ` / ${esc(devices.length)}` : ''} 台主机 · <span class="tok">${esc(onlineCount)} 在线</span>`;
+    }
+
+    const rowCfg = buildRowOpts();
+    const tmpTbody = document.createElement('tbody');
+
+    for (const id of changedIds) {
+      const d = byId.get(id)!;
+      const oldTr = rowsById.get(id)!;
+      const oldExp =
+        oldTr.nextElementSibling?.matches('tr.exp-tr') &&
+        (oldTr.nextElementSibling as HTMLElement).dataset.expDetail === id
+          ? (oldTr.nextElementSibling as HTMLElement)
+          : null;
+
+      tmpTbody.innerHTML = renderDeviceRowHtml(d, { ...rowCfg, histSummary: healthMap.get(d.id) });
+      const newTr = tmpTbody.querySelector<HTMLElement>('[data-exp-row]');
+      const newExp = tmpTbody.querySelector<HTMLElement>('[data-exp-detail]');
+      if (!newTr) continue;
+
+      oldTr.replaceWith(newTr);
+      bindRowScope(newTr);
+      onAll(newTr, '.row-chk', (el) => {
+        const chk = el as HTMLInputElement;
+        const cid = chk.dataset.id;
+        if (!cid) return;
+        chk.checked ? selected.add(cid) : selected.delete(cid);
+        renderView();
+      }, 'change');
+      fitAdaptiveDotStrips(newTr);
+      if (oldExp && newExp) {
+        oldExp.replaceWith(newExp);
+        bindExpRowEvents(newExp);
+      } else if (oldExp) {
+        oldExp.remove();
+      } else if (newExp) {
+        newTr.insertAdjacentElement('afterend', newExp);
+        bindExpRowEvents(newExp);
+      }
+    }
   };
 
   const bindExpRowEvents = (scope: ParentNode) => {
@@ -319,66 +464,11 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
 
   const bindEvents = (filtered: DeviceDTO[]) => {
     const r = ctx.root;
-    bindExpRowEvents(r);
-    const syncToggleAllBtn = () => {
-      const b = r.querySelector('#dev-toggle-all');
-      if (b) {
-        const allNow = filtered.length > 0 && filtered.every((d) => expandedIds.has(d.id));
-        b.textContent = allNow ? '收起全部' : '展开全部';
-      }
-    };
-    const setRowExpanded = (id: string, nextOpen: boolean) => {
-      const tr = Array.from(r.querySelectorAll<HTMLElement>('[data-exp-row]')).find(
-        (el) => el.dataset.expRow === id,
-      );
-      if (!tr) return;
-      const existingExp =
-        tr.nextElementSibling?.matches('tr.exp-tr') &&
-        (tr.nextElementSibling as HTMLElement).dataset.expDetail === id
-          ? (tr.nextElementSibling as HTMLElement)
-          : null;
-      const expBtn = tr.querySelector<HTMLElement>('.exp-btn');
-      if (nextOpen) {
-        expandedIds.add(id);
-        tr.classList.add('is-exp');
-        expBtn?.classList.remove('rot');
-        expBtn?.setAttribute('aria-expanded', 'true');
-        if (expBtn) expBtn.title = '收起详情';
-        if (!existingExp) {
-          const dev = devices.find((d) => d.id === id);
-          if (dev) {
-            const c = buildRowCtx(dev);
-            tr.insertAdjacentHTML('afterend', renderExpandedDeviceRow(dev, c.health, c.cadenceHint, c.subOs, c.ips, c.encId, visCols));
-            const inserted = tr.nextElementSibling;
-            if (inserted) bindExpRowEvents(inserted);
-          }
-        }
-      } else {
-        expandedIds.delete(id);
-        tr.classList.remove('is-exp');
-        expBtn?.classList.add('rot');
-        expBtn?.setAttribute('aria-expanded', 'false');
-        if (expBtn) expBtn.title = '展开详情';
-        existingExp?.remove();
-      }
-    };
-    const toggleExpand = (id?: string) => {
-      if (!id) return;
-      setRowExpanded(id, !expandedIds.has(id));
-      syncToggleAllBtn();
-    };
+    bindRowScope(r);
     on(r, '#dev-toggle-all', () => {
       const allNow = filtered.length > 0 && filtered.every((d) => expandedIds.has(d.id));
       for (const d of filtered) setRowExpanded(d.id, !allNow);
-      syncToggleAllBtn();
-    });
-    onAll(r, '[data-exp-btn]', (el, ev) => {
-      ev.stopPropagation();
-      toggleExpand(el.dataset.expBtn);
-    });
-    onAll(r, '[data-exp-row]', (el, ev) => {
-      if ((ev.target as HTMLElement | null)?.closest('a,button,input,label')) return;
-      toggleExpand(el.dataset.expRow);
+      syncToggleAllBtn(filtered);
     });
     on(r, '#dev-cols-btn', (el, ev) => {
       ev.stopPropagation();

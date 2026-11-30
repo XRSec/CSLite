@@ -1,4 +1,11 @@
 import { api } from './api';
+import {
+  loadCachedSystemInfo,
+  loadCachedUser,
+  loadFleetSnapshot,
+  saveCachedSystemInfo,
+  saveCachedUser,
+} from './lib/fleet-cache';
 import { closeModal, runCleanups, state, syncActiveTimeZone } from './state';
 
 export interface RouteContext {
@@ -58,12 +65,25 @@ export function startRouter(opts: {
 
     if (!state.user && !authChecked) {
       authChecked = true;
-      try {
-        state.user = await api.getMe(true);
-      } catch {
-        state.user = null;
+      const warmUser = loadCachedUser();
+      if (warmUser) {
+        state.user = warmUser;
+        void api
+          .getMe()
+          .then((fresh) => {
+            state.user = fresh;
+            saveCachedUser(fresh);
+          })
+          .catch(() => {});
+      } else {
+        try {
+          state.user = await api.getMe(true);
+          saveCachedUser(state.user);
+        } catch {
+          state.user = null;
+        }
+        if (seq !== renderSeq) return;
       }
-      if (seq !== renderSeq) return;
     }
 
     if (!state.user && !match.isPublic) {
@@ -77,9 +97,30 @@ export function startRouter(opts: {
       return;
     }
 
+    if (state.user && !state.systemInfo) {
+      const warmSys = loadCachedSystemInfo();
+      if (warmSys) {
+        state.systemInfo = warmSys;
+        syncActiveTimeZone();
+        void api
+          .getSystemInfo()
+          .then((sys) => {
+            state.systemInfo = sys;
+            saveCachedSystemInfo(sys);
+            syncActiveTimeZone();
+          })
+          .catch(() => {});
+      }
+    }
+
     opts.onBeforeRender(path);
-    opts.root.innerHTML =
-      '<div class="ld-skel" aria-busy="true" aria-label="加载中"><div class="skel-bar" style="width:180px;height:24px"></div><div class="skel-grid"><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div></div><div class="skel-card" style="height:220px"></div></div>';
+    const hasWarmShellData = Boolean(
+      state.user && !match.isPublic && loadFleetSnapshot(state.user.id).devices.length > 0,
+    );
+    if (!hasWarmShellData) {
+      opts.root.innerHTML =
+        '<div class="ld-skel" aria-busy="true" aria-label="加载中"><div class="skel-bar" style="width:180px;height:24px"></div><div class="skel-grid"><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div></div><div class="skel-card" style="height:220px"></div></div>';
+    }
 
     try {
       if (state.user && !state.systemInfo) {
@@ -87,6 +128,7 @@ export function startRouter(opts: {
         if (seq !== renderSeq) return;
         if (sys) {
           state.systemInfo = sys;
+          saveCachedSystemInfo(sys);
           syncActiveTimeZone();
         }
       }

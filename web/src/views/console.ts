@@ -32,22 +32,27 @@ import {
   val,
 } from '../components/ui';
 import { icons } from '../icons';
+import { loadFleetSnapshot } from '../lib/fleet-cache';
 import type { RouteContext } from '../router';
-import { registerCleanup, toast } from '../state';
+import { registerCleanup, state, toast } from '../state';
 import { computeDiffLines, deviceGroupIds, esc, platformMeta, stripAnsi } from '../utils';
 
 export async function renderConsole(ctx: RouteContext): Promise<void> {
-  let devices: DeviceDTO[] = [];
-  let groups: GroupDTO[] = [];
+  const snap = loadFleetSnapshot(state.user?.id);
+  let devices: DeviceDTO[] = snap.devices;
+  let groups: GroupDTO[] = snap.groups;
+  const hasWarm = devices.length > 0;
 
-  try {
-    const fleet = await api.fetchFleet();
-    if (ctx.isStale()) return;
-    devices = fleet.devices;
-    groups = fleet.groups;
-  } catch (err) {
-    if (ctx.isStale()) return;
-    toast(err instanceof ApiError ? err.message : '加载目标主机失败', 'err');
+  if (!hasWarm) {
+    try {
+      const fleet = await api.fetchFleet();
+      if (ctx.isStale()) return;
+      devices = fleet.devices;
+      groups = fleet.groups;
+    } catch (err) {
+      if (ctx.isStale()) return;
+      toast(err instanceof ApiError ? err.message : '加载目标主机失败', 'err');
+    }
   }
 
   const qDevices = (ctx.query.get('devices') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -174,6 +179,20 @@ export async function renderConsole(ctx: RouteContext): Promise<void> {
       paintTargetSidebar();
     }, 'change');
   };
+
+  if (hasWarm) {
+    void api
+      .fetchFleet()
+      .then((fleet) => {
+        if (ctx.isStale()) return;
+        if (fleet.structureChanged || fleet.groupsChanged || fleet.changedIds.length > 0) {
+          devices = fleet.devices;
+          groups = fleet.groups;
+          paintTargetSidebar();
+        }
+      })
+      .catch(() => {});
+  }
 
   const paintResults = () => {
     const card = ctx.root.querySelector('#con-results-card') as HTMLElement;

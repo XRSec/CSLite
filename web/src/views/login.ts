@@ -2,6 +2,7 @@ import type { RedeemAuthCodeResponse } from '../../../shared/types';
 import { api, ApiError } from '../api';
 import { codeBoxHtml, fieldHtml, hInp, hMut, hRb, hTag, onAll, tabsHtml } from '../components/ui';
 import { icons } from '../icons';
+import { saveCachedUser } from '../lib/fleet-cache';
 import { navigate, type RouteContext } from '../router';
 import { state, themeLabel, toast, toggleTheme } from '../state';
 import { esc } from '../utils';
@@ -74,6 +75,7 @@ export function renderLogin(ctx: RouteContext): void {
         try {
           const res = await api.login({ username: userEl.value.trim(), password: passEl.value });
           state.user = res.user;
+          saveCachedUser(res.user);
           toast(`欢迎回来，${res.user.username}`, 'ok');
           navigate('/');
         } catch (err) {

@@ -9,6 +9,7 @@ import { paramsFromCreateResponse } from '../src/components/install-modal';
 import { hTr, ipCopyHtml } from '../src/components/ui';
 import {
   clearFleetCache,
+  createRef,
   loadCachedHealthHistory,
   loadFleetSnapshot,
   mergeFleetSnapshot,
@@ -660,24 +661,63 @@ describe('web/src/utils', () => {
       [],
     );
     expect(full.missingIds).toBe(false);
+    expect(full.structureChanged).toBe(true);
+    expect(full.changedIds).toEqual(['dev_1', 'dev_2']);
     expect(full.devices.map((d) => d.id)).toEqual(['dev_1', 'dev_2']);
     expect(loadFleetSnapshot(1).canIncremental).toBe(true);
     expect(loadFleetSnapshot(2).devices).toEqual([]);
 
-    // Incremental update: rename dev_2 and remove dev_1 via active_ids
+    // No-op incremental merge reports zero changedIds and no structureChanged
+    const noop = mergeFleetSnapshot(1, {
+      total: 2,
+      page: 1,
+      per_page: 200,
+      devices: [],
+      incremental: true,
+      active_ids: ['dev_1', 'dev_2'],
+      server_time: '2026-11-30T10:01:30Z',
+    }, []);
+    expect(noop.structureChanged).toBe(false);
+    expect(noop.changedIds).toEqual([]);
+
+    // Incremental update: rename dev_2 only -> changedIds=['dev_2'], structureChanged=false
     const d2Upd = { ...d2, name: 'n2-updated', status: 'online' as const };
+    const incPatch = mergeFleetSnapshot(1, {
+      total: 2,
+      page: 1,
+      per_page: 200,
+      devices: [d2Upd],
+      incremental: true,
+      active_ids: ['dev_1', 'dev_2'],
+      server_time: '2026-11-30T10:01:45Z',
+    }, []);
+    expect(incPatch.structureChanged).toBe(false);
+    expect(incPatch.changedIds).toEqual(['dev_2']);
+
+    // Incremental deletion via active_ids
     const inc = mergeFleetSnapshot(1, {
       total: 1,
       page: 1,
       per_page: 200,
-      devices: [d2Upd],
+      devices: [],
       incremental: true,
       active_ids: ['dev_2'],
       server_time: '2026-11-30T10:02:00Z',
     });
     expect(inc.missingIds).toBe(false);
+    expect(inc.structureChanged).toBe(true);
     expect(inc.devices).toHaveLength(1);
     expect(inc.devices[0]?.name).toBe('n2-updated');
+
+    // createRef notifies only when value actually changes
+    const countRef = createRef(1);
+    const seen: number[] = [];
+    const unwatch = countRef.watch((next) => seen.push(next));
+    countRef.value = 1;
+    countRef.value = 2;
+    unwatch();
+    countRef.value = 3;
+    expect(seen).toEqual([2]);
 
     // Missing ID in active_ids triggers fallback flag
     const miss = mergeFleetSnapshot(1, {
