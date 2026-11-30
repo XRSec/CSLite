@@ -720,7 +720,7 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     expect(first.status).toBe(200);
     const etag = first.headers.get('etag');
     expect(etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
-    expect(first.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(first.headers.get('cache-control')).toBe('public, max-age=300, no-transform');
     expect((await first.text()).length).toBeGreaterThan(0);
 
     const conditionalRoot = await app.request('/', {
@@ -728,7 +728,7 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     });
     expect(conditionalRoot.status).toBe(304);
     expect(conditionalRoot.headers.get('etag')).toBe(etag);
-    expect(conditionalRoot.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(conditionalRoot.headers.get('cache-control')).toBe('public, max-age=300, no-transform');
     expect(await conditionalRoot.text()).toBe('');
 
     const conditionalSpa = await app.request('/devices', {

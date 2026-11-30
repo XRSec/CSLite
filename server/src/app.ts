@@ -27,7 +27,7 @@ import { UI_HTML } from './ui-bundle';
 
 export { buildConfig, type AppConfig, type RuntimeKind };
 
-const UI_CACHE_CONTROL = 'public, max-age=300';
+const UI_CACHE_CONTROL = 'public, max-age=300, no-transform';
 
 /** Computes a deterministic quoted ETag for static text without Node-only crypto APIs. */
 function computeStaticEtag(content: string): string {
