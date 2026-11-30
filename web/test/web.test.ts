@@ -642,7 +642,7 @@ describe('web/src/utils', () => {
 });
 
 describe('build artifacts', () => {
-  it('produces self-contained web/dist/index.html, synced ui-bundle.ts, and synced scripts-bundle.ts', async () => {
+  it('produces split self-hosted web/dist/index.html + hashed CSS/JS assets, synced ui-bundle.ts, and synced scripts-bundle.ts', async () => {
     const htmlPath = path.join(rootDir, 'web', 'dist', 'index.html');
     const bundlePath = path.join(rootDir, 'server', 'src', 'ui-bundle.ts');
     const scriptsBundlePath = path.join(rootDir, 'server', 'src', 'scripts-bundle.ts');
@@ -651,76 +651,90 @@ describe('build artifacts', () => {
     expect(fs.existsSync(bundlePath)).toBe(true);
     expect(fs.existsSync(scriptsBundlePath)).toBe(true);
 
+    const mod = (await import('../../server/src/ui-bundle')) as {
+      UI_HTML: string;
+      UI_JS_NAME: string;
+      UI_CSS_NAME: string;
+      UI_JS: string;
+      UI_CSS: string;
+    };
     const html = fs.readFileSync(htmlPath, 'utf8');
-    const sizeBytes = Buffer.byteLength(html, 'utf8');
+    const jsAssetPath = path.join(rootDir, 'web', 'dist', 'assets', mod.UI_JS_NAME);
+    const cssAssetPath = path.join(rootDir, 'web', 'dist', 'assets', mod.UI_CSS_NAME);
+    expect(mod.UI_JS_NAME).toMatch(/^app\.[0-9a-f]{10}\.js$/);
+    expect(mod.UI_CSS_NAME).toMatch(/^app\.[0-9a-f]{10}\.css$/);
+    expect(fs.existsSync(jsAssetPath)).toBe(true);
+    expect(fs.existsSync(cssAssetPath)).toBe(true);
 
-    expect(html).toContain('<title>CSLite');
-    expect(html).toContain('CSLite');
-    expect(html).not.toContain('>Cslite<');
-    expect(html).not.toContain('Cslite · ');
-    expect(html).toContain('OpenWrt without curl?');
-    expect(html).toContain('ssh root@router');
-    expect(html).toContain('轮询健康值');
-    expect(html).toContain('最近轮询请求');
-    expect(html).toContain('健康检测');
-    expect(html).toContain('检测上线状态');
-    expect(html).not.toContain('选择 API Key');
-    expect(html).not.toContain('inst-key-pick');
-    expect(html).not.toContain('更换 / 自定义密钥');
-    expect(html).not.toContain('已智能填充');
-    expect(html).toContain('单机绑定');
-    expect(html).toContain('轮换密钥');
-    expect(html).toContain('终端与即时指令');
-    expect(html).toContain('健康日志');
-    expect(html).toContain('定时任务日志');
-    expect(html).toContain('全部定时任务');
-    expect(html).toContain('系统时区');
-    expect(html).toContain('.ip-t');
-    expect(html).toContain('.exp-b');
-    expect(html).toContain('.csel-pop');
-    expect(html).toContain('.ip-modal-list');
-    expect(html).toContain('.col-pick');
-    expect(html).toContain('scrollbar-gutter:stable');
-    expect(html).toContain('tbl-slim');
-    expect(html).toContain('表头');
-    expect(html).toContain('清理日志');
-    expect(html).toContain('展开全部');
-    expect(html).toContain('ovr-plus');
-    expect(html).toContain('tip-pop');
-    expect(html).toContain('tag-clay');
-    expect(html).toContain('info-help-btn');
-    expect(html).toContain('sys-edit-btn');
-    expect(html).toContain('心跳健康上报');
-    expect(html).toContain('条/页');
-    expect(html).toContain('升级探针');
-    expect(html).toContain('position:fixed');
-    expect(html).toContain('data-copy-ip');
-    expect(html).toContain('health-history');
-    expect(html).toContain('#111110');
-    expect(html).toContain('#f9f9f7');
-    expect(html).toContain('#c6613f');
-    expect(html).toContain('#d97757');
-    expect(html).toContain('#184f95');
-    expect(html).toContain('#6da7ec');
-    expect(html).toContain('#0d0d0c');
-    expect(html).not.toContain('#111936');
-    expect(html).not.toContain('#7267EF');
-    expect(html).not.toContain('#7635DC');
-    expect(html).not.toContain('#F4F6F8');
-    expect(html).not.toMatch(/<script\b[^>]*\bsrc\s*=/i);
-    expect(html).not.toMatch(/<link\b[^>]*\brel\s*=\s*["']?stylesheet/i);
+    const js = fs.readFileSync(jsAssetPath, 'utf8');
+    const css = fs.readFileSync(cssAssetPath, 'utf8');
+    const combined = `${html}\n${css}\n${js}`;
+    const sizeBytes = Buffer.byteLength(combined, 'utf8');
+
+    expect(html).toContain(`<link rel="stylesheet" href="/assets/${mod.UI_CSS_NAME}">`);
+    expect(html).toContain(`<script defer src="/assets/${mod.UI_JS_NAME}"></script>`);
+    expect(Buffer.byteLength(html, 'utf8')).toBeLessThan(1024);
+
+    expect(combined).toContain('<title>CSLite');
+    expect(combined).toContain('CSLite');
+    expect(combined).not.toContain('>Cslite<');
+    expect(combined).not.toContain('Cslite · ');
+    expect(combined).toContain('OpenWrt without curl?');
+    expect(combined).toContain('ssh root@router');
+    expect(combined).toContain('轮询健康值');
+    expect(combined).toContain('最近轮询请求');
+    expect(combined).toContain('健康检测');
+    expect(combined).toContain('检测上线状态');
+    expect(combined).not.toContain('选择 API Key');
+    expect(combined).not.toContain('inst-key-pick');
+    expect(combined).not.toContain('更换 / 自定义密钥');
+    expect(combined).not.toContain('已智能填充');
+    expect(combined).toContain('单机绑定');
+    expect(combined).toContain('轮换密钥');
+    expect(combined).toContain('终端与即时指令');
+    expect(combined).toContain('健康日志');
+    expect(combined).toContain('定时任务日志');
+    expect(combined).toContain('全部定时任务');
+    expect(combined).toContain('系统时区');
+    expect(combined).toContain('.ip-t');
+    expect(combined).toContain('.exp-b');
+    expect(combined).toContain('.csel-pop');
+    expect(combined).toContain('.ip-modal-list');
+    expect(combined).toContain('.col-pick');
+    expect(combined).toContain('scrollbar-gutter:stable');
+    expect(combined).toContain('tbl-slim');
+    expect(combined).toContain('表头');
+    expect(combined).toContain('清理日志');
+    expect(combined).toContain('展开全部');
+    expect(combined).toContain('ovr-plus');
+    expect(combined).toContain('tip-pop');
+    expect(combined).toContain('tag-clay');
+    expect(combined).toContain('info-help-btn');
+    expect(combined).toContain('sys-edit-btn');
+    expect(combined).toContain('心跳健康上报');
+    expect(combined).toContain('条/页');
+    expect(combined).toContain('升级探针');
+    expect(combined).toContain('position:fixed');
+    expect(combined).toContain('data-copy-ip');
+    expect(combined).toContain('health-history');
+    expect(combined).toContain('#111110');
+    expect(combined).toContain('#f9f9f7');
+    expect(combined).toContain('#c6613f');
+    expect(combined).toContain('#d97757');
+    expect(combined).toContain('#184f95');
+    expect(combined).toContain('#6da7ec');
+    expect(combined).toContain('#0d0d0c');
+    expect(combined).not.toContain('#111936');
+    expect(combined).not.toContain('#7267EF');
+    expect(combined).not.toContain('#7635DC');
+    expect(combined).not.toContain('#F4F6F8');
     expect(html).not.toMatch(/https?:\/\/[^"'\s>]+(?:fonts\.googleapis|cdn\.|unpkg|jsdelivr)/i);
-
-    const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/i);
-    expect(scriptMatch).not.toBeNull();
-    const scriptBody = scriptMatch?.[1] ?? '';
-    expect(scriptBody).not.toMatch(/<\/script/i);
-    expect(scriptBody).not.toContain('<!--');
 
     expect(sizeBytes).toBeLessThan(210 * 1024);
 
-    const mod = (await import('../../server/src/ui-bundle')) as { UI_HTML: string };
     expect(mod.UI_HTML).toBe(html);
+    expect(mod.UI_JS).toBe(js);
+    expect(mod.UI_CSS).toBe(css);
 
     const scriptsMod = (await import('../../server/src/scripts-bundle')) as Record<string, string>;
     expect(scriptsMod.INSTALL_UNIX_SH).toBe(

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -128,36 +129,54 @@ export async function buildWeb() {
   const rawJs = jsResult.outputFiles[0]?.text ?? '';
   const rawCss = cssResult.outputFiles[0]?.text ?? '';
 
-  const safeJs = rawJs
-    .replace(/<\/script/gi, '<\\/script')
-    .replace(/<!--/g, '<\\!--');
-
-  const safeCss = rawCss.replace(/<\/style/gi, '<\\/style');
+  const jsHash = crypto.createHash('sha256').update(rawJs, 'utf8').digest('hex').slice(0, 10);
+  const cssHash = crypto.createHash('sha256').update(rawCss, 'utf8').digest('hex').slice(0, 10);
+  const jsName = `app.${jsHash}.js`;
+  const cssName = `app.${cssHash}.css`;
 
   const html =
     '<!doctype html><html lang="en" data-theme="dark"><head>' +
     '<meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>CSLite — Fleet Control</title>' +
-    `<style>${safeCss}</style>` +
-    '</head><body>' +
-    '<div id="app"></div>' +
-    `<script>${safeJs}</script>` +
-    '</body></html>';
+    `<link rel="stylesheet" href="/assets/${cssName}">` +
+    `<script defer src="/assets/${jsName}"></script>` +
+    '</head><body><div id="app"></div></body></html>';
 
-  fs.mkdirSync(distDir, { recursive: true });
+  const assetsDir = path.join(distDir, 'assets');
+  fs.mkdirSync(assetsDir, { recursive: true });
+  for (const entry of fs.readdirSync(assetsDir)) {
+    if (/^app\.[0-9a-f]+\.(?:js|css)$/.test(entry)) {
+      fs.unlinkSync(path.join(assetsDir, entry));
+    }
+  }
+  fs.writeFileSync(path.join(assetsDir, jsName), rawJs, 'utf8');
+  fs.writeFileSync(path.join(assetsDir, cssName), rawCss, 'utf8');
   fs.writeFileSync(distHtml, html, 'utf8');
 
   fs.mkdirSync(path.dirname(uiBundleTs), { recursive: true });
-  fs.writeFileSync(uiBundleTs, `export const UI_HTML = ${JSON.stringify(html)};\n`, 'utf8');
+  fs.writeFileSync(
+    uiBundleTs,
+    [
+      `export const UI_HTML = ${JSON.stringify(html)};`,
+      `export const UI_JS_NAME = ${JSON.stringify(jsName)};`,
+      `export const UI_CSS_NAME = ${JSON.stringify(cssName)};`,
+      `export const UI_JS = ${JSON.stringify(rawJs)};`,
+      `export const UI_CSS = ${JSON.stringify(rawCss)};`,
+      '',
+    ].join('\n'),
+    'utf8',
+  );
 
   const scriptsBytes = buildScriptsBundle();
 
-  const bytes = Buffer.byteLength(html, 'utf8');
+  const jsBytes = Buffer.byteLength(rawJs, 'utf8');
+  const cssBytes = Buffer.byteLength(rawCss, 'utf8');
+  const htmlBytes = Buffer.byteLength(html, 'utf8');
   return {
-    jsBytes: Buffer.byteLength(safeJs, 'utf8'),
-    cssBytes: Buffer.byteLength(safeCss, 'utf8'),
-    totalBytes: bytes,
+    jsBytes,
+    cssBytes,
+    totalBytes: htmlBytes + jsBytes + cssBytes,
     scriptsBytes,
     distHtml,
     uiBundleTs,

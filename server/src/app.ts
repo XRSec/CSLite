@@ -26,11 +26,12 @@ import {
   UPGRADE_UNIX_SH,
   UPGRADE_WINDOWS_PS1,
 } from './scripts-bundle';
-import { UI_HTML } from './ui-bundle';
+import { UI_CSS, UI_CSS_NAME, UI_HTML, UI_JS, UI_JS_NAME } from './ui-bundle';
 
 export { buildConfig, type AppConfig, type RuntimeKind };
 
-const UI_CACHE_CONTROL = 'public, max-age=300, no-transform';
+const UI_CACHE_CONTROL = 'public, max-age=60, must-revalidate, no-transform';
+const ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable, no-transform';
 
 /** Computes a deterministic quoted ETag for static text without Node-only crypto APIs. */
 function computeStaticEtag(content: string): string {
@@ -45,6 +46,8 @@ function computeStaticEtag(content: string): string {
 }
 
 const UI_ETAG = computeStaticEtag(UI_HTML);
+const UI_JS_ETAG = computeStaticEtag(UI_JS);
+const UI_CSS_ETAG = computeStaticEtag(UI_CSS);
 
 function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
   if (!header) return false;
@@ -126,6 +129,27 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
 
   app.get('/', serveUi);
   app.get('/index.html', serveUi);
+  app.get('/assets/:file', (c) => {
+    const file = c.req.param('file') || '';
+    const asset =
+      file === UI_JS_NAME
+        ? { body: UI_JS, type: 'application/javascript; charset=utf-8', etag: UI_JS_ETAG }
+        : file === UI_CSS_NAME
+          ? { body: UI_CSS, type: 'text/css; charset=utf-8', etag: UI_CSS_ETAG }
+          : null;
+    if (!asset) {
+      return c.text('Not found', 404, { 'Cache-Control': 'no-store' });
+    }
+    const headers = {
+      'Content-Type': asset.type,
+      'Cache-Control': ASSET_CACHE_CONTROL,
+      ETag: asset.etag,
+    };
+    if (matchesIfNoneMatch(c.req.header('if-none-match'), asset.etag)) {
+      return c.body(null, 304, headers);
+    }
+    return c.body(asset.body, 200, headers);
+  });
 
   const scriptRoutes: ReadonlyArray<readonly [string, string, string, boolean]> = [
     ['/i', INSTALL_UNIX_SH, 'text/x-shellscript; charset=utf-8', true],

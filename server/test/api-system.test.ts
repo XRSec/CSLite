@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { UI_CSS_NAME, UI_JS_NAME } from '../src/ui-bundle';
 import { buildConfig } from '../src/config';
 import { buildMysqlDsnFromEnv, normalizeMysqlDsn, resolveMysqlDsn } from '../src/db/mysql';
 import { nextCronAfter } from '../src/lib/cron';
@@ -713,22 +714,24 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     expect(reset.body.data.allow_registration_source).toBe('env');
   });
 
-  it('serves UI routes with ETag and returns 304 Not Modified when If-None-Match matches', async () => {
+  it('serves UI shell with ETag/304 and immutable hashed JS/CSS assets', async () => {
     const { app } = await setupTestApp();
 
     const first = await app.request('/');
     expect(first.status).toBe(200);
     const etag = first.headers.get('etag');
     expect(etag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
-    expect(first.headers.get('cache-control')).toBe('public, max-age=300, no-transform');
-    expect((await first.text()).length).toBeGreaterThan(0);
+    expect(first.headers.get('cache-control')).toBe('public, max-age=60, must-revalidate, no-transform');
+    const html = await first.text();
+    expect(html).toContain(`/assets/${UI_CSS_NAME}`);
+    expect(html).toContain(`/assets/${UI_JS_NAME}`);
 
     const conditionalRoot = await app.request('/', {
       headers: { 'If-None-Match': etag! },
     });
     expect(conditionalRoot.status).toBe(304);
     expect(conditionalRoot.headers.get('etag')).toBe(etag);
-    expect(conditionalRoot.headers.get('cache-control')).toBe('public, max-age=300, no-transform');
+    expect(conditionalRoot.headers.get('cache-control')).toBe('public, max-age=60, must-revalidate, no-transform');
     expect(await conditionalRoot.text()).toBe('');
 
     const conditionalSpa = await app.request('/devices', {
@@ -741,5 +744,26 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     });
     expect(mismatched.status).toBe(200);
     expect(mismatched.headers.get('etag')).toBe(etag);
+
+    const jsRes = await app.request(`/assets/${UI_JS_NAME}`);
+    expect(jsRes.status).toBe(200);
+    expect(jsRes.headers.get('content-type')).toContain('application/javascript');
+    expect(jsRes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable, no-transform');
+    const jsEtag = jsRes.headers.get('etag');
+    expect(jsEtag).toBeTruthy();
+
+    const js304 = await app.request(`/assets/${UI_JS_NAME}`, {
+      headers: { 'If-None-Match': jsEtag! },
+    });
+    expect(js304.status).toBe(304);
+
+    const cssRes = await app.request(`/assets/${UI_CSS_NAME}`);
+    expect(cssRes.status).toBe(200);
+    expect(cssRes.headers.get('content-type')).toContain('text/css');
+    expect(cssRes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable, no-transform');
+
+    const missAsset = await app.request('/assets/app.stale1234.js');
+    expect(missAsset.status).toBe(404);
+    expect(missAsset.headers.get('cache-control')).toBe('no-store');
   });
 });

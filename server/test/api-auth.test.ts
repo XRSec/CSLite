@@ -660,7 +660,7 @@ describe("Cslite API — Auth, RBAC & Origin Guard", () => {
     });
     expect(okUi.status).toBe(200);
     expect(okUi.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
-    expect(okUi.headers.get('cache-control')).toBe('public, max-age=300, no-transform');
+    expect(okUi.headers.get('cache-control')).toBe('public, max-age=60, must-revalidate, no-transform');
 
     const okApi = await app.request('/api/system/info', {
       headers: { 'X-CSLite-Origin-Secret': secret },
