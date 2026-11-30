@@ -38,7 +38,7 @@ function computeStaticEtag(content: string): string {
     h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ code, 0x85ebca6b) >>> 0;
   }
-  return `"${content.length.toString(16)}-${h1.toString(16)}${h2.toString(16)}"`;
+  return `W/"${content.length.toString(16)}-${h1.toString(16)}${h2.toString(16)}"`;
 }
 
 const UI_ETAG = computeStaticEtag(UI_HTML);
@@ -47,9 +47,10 @@ function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
   if (!header) return false;
   const trimmed = header.trim();
   if (trimmed === '*') return true;
+  const normalizedTarget = etag.replace(/^W\//i, '');
   return trimmed.split(',').some((candidate) => {
     const token = candidate.trim().replace(/^W\//i, '');
-    return token === etag;
+    return token === normalizedTarget;
   });
 }
 
