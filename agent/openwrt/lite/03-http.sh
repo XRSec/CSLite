@@ -315,7 +315,7 @@ http_run_with_timeout() {
 		timeout "$sec" "$@"
 		return $?
 	fi
-	"$@" &
+	"$@" <&0 &
 	ht_pid=$!
 	(
 		sleep "$sec" &
