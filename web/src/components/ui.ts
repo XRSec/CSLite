@@ -139,6 +139,47 @@ export function initIpCopyHandler(): void {
   document.addEventListener('dblclick', handle, true);
 }
 
+let codeCopyReady = false;
+export function initCodeCopyHandler(): void {
+  if (codeCopyReady || typeof document === 'undefined') return;
+  codeCopyReady = true;
+  const locks = new WeakMap<HTMLElement, number>();
+  let lastText = '';
+  let lastAt = 0;
+
+  const handle = (ev: MouseEvent) => {
+    const target = ev.target as HTMLElement | null;
+    const box = target?.closest<HTMLElement>('.code-box');
+    if (!box) return;
+    if (!target?.closest('.code-copy, .code-pre')) return;
+    const text = box.querySelector('.code-pre code')?.textContent?.trim() ?? '';
+    if (!text) return;
+    if (ev.type === 'click' && !target.closest('.code-copy')) {
+      const sel = window.getSelection?.()?.toString() ?? '';
+      if (sel && sel.length < text.length) return;
+    }
+    ev.stopPropagation();
+    if (ev.type === 'dblclick') ev.preventDefault();
+    const now = Date.now();
+    if (now - (locks.get(box) ?? 0) < 800 || (text === lastText && now - lastAt < 800)) return;
+    locks.set(box, now);
+    lastText = text;
+    lastAt = now;
+    box.classList.add('is-copied');
+    const copyBtn = box.querySelector<HTMLElement>('.code-copy');
+    const prevHtml = copyBtn?.innerHTML;
+    if (copyBtn) copyBtn.textContent = '✓ 已复制';
+    setTimeout(() => {
+      if (box.isConnected) box.classList.remove('is-copied');
+      if (copyBtn?.isConnected && prevHtml !== undefined) copyBtn.innerHTML = prevHtml;
+    }, 900);
+    void copyText(text, '已复制命令', 'code-copy');
+  };
+
+  document.addEventListener('click', handle, true);
+  document.addEventListener('dblclick', handle, true);
+}
+
 export function dlBtnHtml(url: string | null, cls = 'b2x bg', title = '下载日志'): string {
   return url ? `<a class="btn ${cls}" href="${esc(url)}" download title="${esc(title)}">${icons.download()}</a>` : '';
 }
@@ -243,7 +284,7 @@ export function preOutputHtml(raw: string, emptyMsg = '(无输出)', cls = 'term
 }
 
 export function codeBoxHtml(code: string, copyAttrs: string, codeAttrs = ''): string {
-  return `<div class="code-box">${btn(`${icons.copy()} 复制`, copyAttrs, 'bxs bg code-copy')}<pre class="code-pre"><code${codeAttrs ? ` ${codeAttrs}` : ''}>${esc(code)}</code></pre></div>`;
+  return `<div class="code-box">${btn(`${icons.copy()} 复制`, copyAttrs, 'bxs code-copy')}<pre class="code-pre" title="点击或双击复制"><code${codeAttrs ? ` ${codeAttrs}` : ''}>${esc(code)}</code></pre></div>`;
 }
 
 export function diffPreHtml(baseline: string, target: string, sameMsg = '(与基准输出一致)'): string {

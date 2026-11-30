@@ -1,9 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../server/src/app';
 import { buildConfig } from '../../server/src/config';
 import type { SqlDriver } from '../../server/src/db/driver';
 import { createNodeSqliteDriver } from '../../server/src/db/node-sqlite';
 import { CsliteClient } from '../src/client';
+import { loadRemoteCredentials } from '../src/index';
 import { createMcpServer, MCP_TOOLS } from '../src/server';
 
 const driversToClose: SqlDriver[] = [];
@@ -258,5 +262,178 @@ describe('cslite-mcp', () => {
       params: { name: 'cslite_list_logs', arguments: { type: 'device', device_id: deviceId, per_page: 5 } },
     });
     expect((logsRes?.result as { isError: boolean }).isError).toBe(false);
+  });
+
+  it('serves .well-known MCP discovery card and stateless Streamable HTTP POST /mcp on the server', async () => {
+    const { app, deviceId, deviceApiKey, mgmtApiKey } = await setupServerWithKeys();
+
+    // Well-known discovery endpoints return dynamic origin + streamable-http transport
+    for (const wellKnownPath of [
+      '/.well-known/mcp.json',
+      '/.well-known/mcp',
+      '/.well-known/mcp/server-card.json',
+    ]) {
+      const cardRes = await app.request(`https://cs.example.com${wellKnownPath}`);
+      expect(cardRes.status).toBe(200);
+      expect(cardRes.headers.get('access-control-allow-origin')).toBe('*');
+      const card = (await cardRes.json()) as {
+        transport: { type: string; endpoint: string };
+        remotes: Array<{ type: string; url: string }>;
+        tools: typeof MCP_TOOLS;
+      };
+      expect(card.transport).toEqual({
+        type: 'streamable-http',
+        endpoint: 'https://cs.example.com/mcp',
+      });
+      expect(card.remotes[0]).toEqual({
+        type: 'streamable-http',
+        url: 'https://cs.example.com/mcp',
+      });
+      expect(card.tools).toHaveLength(MCP_TOOLS.length);
+    }
+
+    // CORS preflight and method checks
+    const optRes = await app.request('/mcp', { method: 'OPTIONS' });
+    expect(optRes.status).toBe(204);
+
+    const unauthRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const scopedRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${deviceApiKey}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(scopedRes.status).toBe(403);
+
+    const getRes = await app.request('/mcp', {
+      method: 'GET',
+      headers: { 'X-API-Key': mgmtApiKey },
+    });
+    expect(getRes.status).toBe(405);
+    expect(getRes.headers.get('allow')).toContain('POST');
+
+    const delRes = await app.request('/mcp', {
+      method: 'DELETE',
+      headers: { 'X-API-Key': mgmtApiKey },
+    });
+    expect(delRes.status).toBe(405);
+
+    // Malformed JSON -> 400 -32700
+    const badJsonRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${mgmtApiKey}`,
+      },
+      body: '{bad',
+    });
+    expect(badJsonRes.status).toBe(400);
+    const badJsonBody = (await badJsonRes.json()) as { error: { code: number } };
+    expect(badJsonBody.error.code).toBe(-32700);
+
+    // Initialize with modern protocol version via Bearer token
+    const initRes = await app.request('https://cs.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${mgmtApiKey}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26' },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    const initBody = (await initRes.json()) as { result: { protocolVersion: string } };
+    expect(initBody.result.protocolVersion).toBe('2025-03-26');
+
+    // Notification returns 202 Accepted with empty body
+    const notifRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-Key': mgmtApiKey,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    });
+    expect(notifRes.status).toBe(202);
+
+    // Batch request + real tool call through HTTP /mcp
+    const batchRes = await app.request('https://cs.example.com/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${mgmtApiKey}`,
+      },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 2, method: 'ping' },
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'cslite_get_device', arguments: { device_id: deviceId } },
+        },
+      ]),
+    });
+    expect(batchRes.status).toBe(200);
+    const batchBody = (await batchRes.json()) as Array<{
+      id: number;
+      result: { isError?: boolean; content?: Array<{ text: string }> };
+    }>;
+    expect(batchBody).toHaveLength(2);
+    expect(batchBody[0]?.result).toEqual({});
+    const devData = JSON.parse(batchBody[1]!.result.content![0]!.text) as { id: string };
+    expect(devData.id).toBe(deviceId);
+  });
+
+  it('loads CSLITE_URL and CSLITE_API_KEY from config file when env vars are unset', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cslite-mcp-cfg-'));
+    const cfgPath = path.join(tmpDir, 'remote.env');
+    fs.writeFileSync(
+      cfgPath,
+      '# comment\nCSLITE_URL="https://cs.example.com"\nexport CSLITE_API_KEY=\'ak_live_from_file\'\n',
+      'utf8',
+    );
+
+    const prevCfg = process.env.CSLITE_REMOTE_CONFIG;
+    const prevUrl = process.env.CSLITE_URL;
+    const prevSrv = process.env.CSLITE_SERVER;
+    const prevKey = process.env.CSLITE_API_KEY;
+    try {
+      process.env.CSLITE_REMOTE_CONFIG = cfgPath;
+      delete process.env.CSLITE_URL;
+      delete process.env.CSLITE_SERVER;
+      delete process.env.CSLITE_API_KEY;
+
+      const loaded = loadRemoteCredentials();
+      expect(loaded.baseUrl).toBe('https://cs.example.com');
+      expect(loaded.apiKey).toBe('ak_live_from_file');
+
+      // Env vars override config file
+      process.env.CSLITE_URL = 'https://override.example.com';
+      const overridden = loadRemoteCredentials();
+      expect(overridden.baseUrl).toBe('https://override.example.com');
+      expect(overridden.apiKey).toBe('ak_live_from_file');
+    } finally {
+      if (prevCfg === undefined) delete process.env.CSLITE_REMOTE_CONFIG;
+      else process.env.CSLITE_REMOTE_CONFIG = prevCfg;
+      if (prevUrl === undefined) delete process.env.CSLITE_URL;
+      else process.env.CSLITE_URL = prevUrl;
+      if (prevSrv === undefined) delete process.env.CSLITE_SERVER;
+      else process.env.CSLITE_SERVER = prevSrv;
+      if (prevKey === undefined) delete process.env.CSLITE_API_KEY;
+      else process.env.CSLITE_API_KEY = prevKey;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

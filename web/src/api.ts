@@ -18,10 +18,12 @@ import {
   type CreateDeviceResponse,
   type CreateGroupRequest,
   type CreateUserRequest,
+  type DeviceAuthCodeResponse,
   type DeviceDTO,
   type DeviceDeployKeyRequest,
   type DeviceDeployKeyResponse,
   type DeviceListResponse,
+  type RedeemAuthCodeResponse,
   type DeviceLogDTO,
   type DeviceStatusResponse,
   type GroupDTO,
@@ -133,12 +135,20 @@ export const api = {
   createDevice: (b: CreateDeviceRequest) => post<CreateDeviceResponse>('/api/devices', b),
   getDeviceDeployKey: (id: string, b: DeviceDeployKeyRequest = {}) =>
     post<DeviceDeployKeyResponse>(`/api/devices/${enc(id)}/deploy-key`, b),
+  getDeviceAuthCode: (id: string) =>
+    get<DeviceAuthCodeResponse>(`/api/devices/${enc(id)}/auth-code`),
+  enableDeviceAuthCode: (id: string) =>
+    post<DeviceAuthCodeResponse>(`/api/devices/${enc(id)}/auth-code`, {}),
+  disableDeviceAuthCode: (id: string) =>
+    del<{ enabled: boolean }>(`/api/devices/${enc(id)}/auth-code`),
+  redeemAuthCode: (code: string) =>
+    post<RedeemAuthCodeResponse>('/api/auth/redeem-code', { code }),
   listDevices: (p?: { status?: string; platform?: string; group?: string; search?: string; page?: number; per_page?: number }) =>
     get<DeviceListResponse>('/api/devices', p),
   getDevice: (id: string) => get<DeviceDTO>(`/api/devices/${enc(id)}`),
   updateDevice: (id: string, b: UpdateDeviceRequest) => req<DeviceDTO>(`/api/devices/${enc(id)}`, 'PATCH', b),
   getDeviceStatus: (id: string) => get<DeviceStatusResponse>('/api/devices/status', { id }),
-  getHealthHistory: (p?: { range?: HealthHistoryRange; device_id?: string; tz?: string }) =>
+  getHealthHistory: (p?: { range?: HealthHistoryRange; device_id?: string; tz?: string; dense?: number | string }) =>
     get<HealthHistoryResponse>('/api/devices/health-history', p),
   upgradeDevice: (id: string, b: UpgradeDeviceRequest = {}) =>
     post<UpgradeDeviceResponse>(`/api/devices/${enc(id)}/upgrade`, b),

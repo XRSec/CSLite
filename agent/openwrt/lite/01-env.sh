@@ -28,13 +28,31 @@ is_writable_dir() {
 	return 1
 }
 
+path_dir() {
+	case "${1:-}" in
+		*/*)
+			_pd="${1%/*}"
+			[ -n "$_pd" ] && printf '%s' "$_pd" || printf '/'
+			;;
+		*) printf '.' ;;
+	esac
+}
+
 detect_platform() {
 	if is_android; then
 		printf 'android'
 	elif is_openwrt; then
 		printf 'openwrt'
 	else
-		case "$(uname -s 2>/dev/null || echo linux)" in
+		_uname_s="$(uname -s 2>/dev/null || /usr/bin/uname -s 2>/dev/null || sysctl -n kern.ostype 2>/dev/null || /usr/sbin/sysctl -n kern.ostype 2>/dev/null || true)"
+		if [ -z "$_uname_s" ]; then
+			if [ -d /System/Library/CoreServices ] || [ -f /System/Library/CoreServices/SystemVersion.plist ] || [ -x /usr/bin/sw_vers ]; then
+				_uname_s="Darwin"
+			else
+				_uname_s="Linux"
+			fi
+		fi
+		case "$_uname_s" in
 			Darwin*) printf 'macos' ;;
 			*) printf 'linux' ;;
 		esac
@@ -42,7 +60,11 @@ detect_platform() {
 }
 
 detect_arch() {
-	m="$(uname -m 2>/dev/null || echo unknown)"
+	m="$(uname -m 2>/dev/null || /usr/bin/uname -m 2>/dev/null || sysctl -n hw.machine 2>/dev/null || /usr/sbin/sysctl -n hw.machine 2>/dev/null || arch 2>/dev/null || /usr/bin/arch 2>/dev/null || true)"
+	if [ -z "$m" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || /usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then
+		m="arm64"
+	fi
+	[ -z "$m" ] && m="unknown"
 	case "$m" in
 		x86_64|amd64) printf 'amd64' ;;
 		aarch64|arm64) printf 'arm64' ;;
@@ -154,8 +176,12 @@ default_config_dir() {
 		printf '/etc/cslite-agent'
 		return 0
 	fi
-	base_home="${HOME:-$(pick_base_tmp_dir || printf '/data/local/tmp')}"
-	printf '%s/.config/cslite-agent' "${base_home%/}"
+	base_home="${HOME:-}"
+	if [ -n "$base_home" ] && is_writable_dir "$base_home"; then
+		printf '%s/.config/cslite-agent' "${base_home%/}"
+		return 0
+	fi
+	printf '%s/cslite-agent' "$(pick_base_tmp_dir || printf '/tmp')"
 }
 
 pick_tmp_dir() {

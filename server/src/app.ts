@@ -3,6 +3,8 @@ import { ErrorCode } from '../../shared/types';
 import { buildConfig, type AppConfig, type RuntimeKind } from './config';
 import type { SqlDriver } from './db/driver';
 import { ensureMigrated } from './db/migrate';
+import { renderAuthCodeErrorHtml, renderAuthCodeResultHtml } from './lib/auth-code-page';
+import { redeemAuthCode } from './lib/auth-codes';
 import { constantTimeEqual } from './lib/crypto';
 import { fail, getRequestOrigin, HttpApiError, ok } from './lib/response';
 import type { AppEnv } from './middleware/auth';
@@ -12,6 +14,7 @@ import { createCommandRoutes } from './routes/commands';
 import { createDeviceRoutes } from './routes/devices';
 import { createGroupRoutes } from './routes/groups';
 import { createLogRoutes } from './routes/logs';
+import { createMcpHttpRoutes, registerMcpDiscoveryRoutes } from './routes/mcp';
 import { createSystemRoutes } from './routes/system';
 import {
   AGENT_LITE_PS1,
@@ -103,6 +106,9 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
   app.route('/api/logs', createLogRoutes());
   app.route('/api/system', createSystemRoutes());
 
+  registerMcpDiscoveryRoutes(app);
+  app.route('/mcp', createMcpHttpRoutes(app));
+
   app.all('/api/*', (c) => {
     return fail(c, ErrorCode.NOT_FOUND, 'API endpoint not found', 404);
   });
@@ -149,6 +155,65 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
       });
     });
   }
+
+  app.get('/:slug', async (c, next) => {
+    const slug = c.req.param('slug') || '';
+    const m = /^t-(\d{6})$/i.exec(slug);
+    if (!m) {
+      return next();
+    }
+    if (c.req.method === 'HEAD') {
+      return c.body(null, 405, { 'Cache-Control': 'no-store' });
+    }
+
+    await ensureMigrated(driver, config);
+    const origin = getRequestOrigin(c);
+    const res = await redeemAuthCode(driver, config, m[1]!, origin);
+
+    const accept = (c.req.header('accept') || '').toLowerCase();
+    const ua = (c.req.header('user-agent') || '').toLowerCase();
+    const format = c.req.query('format') || '';
+    const isCliUa = /\b(curl|wget|uclient-fetch|fetch|powershell|pwsh|httpie|libwww-perl)\b/.test(ua);
+    const wantsHtml = format !== 'sh' && format !== 'env' && accept.includes('text/html') && !isCliUa;
+    const secHeaders = {
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'X-Robots-Tag': 'noindex, nofollow',
+    };
+
+    if (!res.ok) {
+      const status = res.reason === 'invalid_format' ? 400 : res.reason === 'mismatch' ? 401 : 410;
+      if (format === 'env') {
+        return c.text(`ERROR=${res.reason}\n`, status, secHeaders);
+      }
+      if (wantsHtml) {
+        return c.html(renderAuthCodeErrorHtml(res.reason, res.remainingAttempts, origin), status, secHeaders);
+      }
+      return c.text('#!/bin/sh\necho "Error: auth code invalid, expired, or burned." >&2\nexit 1\n', status, {
+        ...secHeaders,
+        'Content-Type': 'text/x-shellscript; charset=utf-8',
+      });
+    }
+
+    if (format === 'env') {
+      return c.text(
+        `CSLITE_API_KEY=${res.data.api_key}\nCSLITE_DEVICE_ID=${res.data.device_id}\n`,
+        200,
+        secHeaders,
+      );
+    }
+    if (wantsHtml) {
+      return c.html(renderAuthCodeResultHtml(res.data, origin), 200, secHeaders);
+    }
+    const body = INSTALL_UNIX_SH
+      .replaceAll('__CSLITE_DEFAULT_SERVER__', () => origin)
+      .replace('API_KEY=""', () => `API_KEY="${res.data.api_key}"`)
+      .replace('DEVICE_ID=""', () => `DEVICE_ID="${res.data.device_id}"`);
+    return c.text(body, 200, {
+      ...secHeaders,
+      'Content-Type': 'text/x-shellscript; charset=utf-8',
+    });
+  });
 
   app.onError((err, c) => {
     if (err instanceof HttpApiError) {

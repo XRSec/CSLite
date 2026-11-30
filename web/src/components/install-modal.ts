@@ -1,4 +1,4 @@
-import type { CreateDeviceResponse, PlatformType } from '../../../shared/types';
+import type { CreateDeviceResponse, DeviceAuthCodeResponse, PlatformType } from '../../../shared/types';
 import { api, ApiError } from '../api';
 import { icons } from '../icons';
 import { navigate } from '../router';
@@ -45,6 +45,32 @@ const TABS: Array<{ id: InstallTabId; label: string; note: string }> = [
   { id: 'android', label: 'Android (Termux / Root)', note: '自动识别 Termux 与 Root 后台启动。' },
 ];
 
+export async function computeTotp6Local(secretHex: string, step: number): Promise<string | null> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle || !secretHex) return null;
+  const clean = secretHex.trim();
+  const keyBytes = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < keyBytes.length; i++) {
+    keyBytes[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  const key = await window.crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const msg = new ArrayBuffer(8);
+  new DataView(msg).setBigUint64(0, BigInt(Math.max(0, Math.floor(step))), false);
+  const sig = new Uint8Array(await window.crypto.subtle.sign('HMAC', key, msg));
+  const offset = sig[sig.length - 1]! & 0x0f;
+  const bin =
+    ((sig[offset]! & 0x7f) << 24) |
+    ((sig[offset + 1]! & 0xff) << 16) |
+    ((sig[offset + 2]! & 0xff) << 8) |
+    (sig[offset + 3]! & 0xff);
+  return String(bin % 1_000_000).padStart(6, '0');
+}
+
 export async function showInstallModal(params: InstallModalParams): Promise<void> {
   const origin = window.location.origin;
 
@@ -58,6 +84,9 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
   let rotating = false;
   let autoKeyError = '';
   let showNoCurl = false;
+  let authCode: DeviceAuthCodeResponse | null = null;
+  let authCodeLoading = false;
+  let authCodeError = '';
   let detectedOnline = false;
   let checkingOnline = false;
   const waitMsg = '待连接探针';
@@ -116,20 +145,36 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
   const renderInner = () => {
     const activeMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0];
     const altCmds = noCurlCmds();
-    const altHtml = altCmds.length
-      ? hStk(
-          `<button type="button" class="link-btn txs" data-toggle-nocurl>${
-            showNoCurl ? '收起备用命令' : 'OpenWrt without curl?'
-          }</button>${
-            showNoCurl
-              ? altCmds.map((alt, i) => codeBoxHtml(alt.command, `data-copy-alt="${i}"`, `data-alt-code="${i}"`)).join('') +
-                (activeTab === 'unix'
-                  ? hStk(`${hMut('无 HTTPS 路由器 SSH 推送：', 't2xs')}${codeBoxHtml(getSshPushCmd(), 'data-copy-ssh-push', 'data-ssh-push-code')}`, 'sxs mt-1')
-                  : '')
-              : ''
-          }`,
-        )
-      : '';
+    const shortCurl = `curl -L ${window.location.host}/i | sh`;
+    const interactiveCurl = `curl -fsSL ${origin}/i | sh`;
+    const authValidSec =
+      authCode?.valid_for_seconds ??
+      (60 - (Math.floor(Date.now() / 1000) % 60) || 60);
+    const authCodeHtml = authCode?.enabled
+      ? `<div class="card card-inset sxs">${hRb(
+          `<span><strong>动态授权码（每分钟轮换）</strong> ${hTag(`剩余 ${authCode.remaining_uses}/${authCode.max_uses} 次`, 'tag-clay')}</span>${hRow(`${hMs(`<span id="inst-auth-sec">${authValidSec}</span>s 后换码 · 截止 ${esc(formatDate(authCode.expires_at || ''))}`, 't2xs')}${btn(authCodeLoading ? '处理中…' : '关闭授权码', `data-disable-auth-code${authCodeLoading ? ' disabled' : ''}`, 'b2x bg')}`)}`,
+          'wrap gxs',
+        )}<div class="row rb gxs"><code id="inst-auth-code" title="点击或双击复制授权码" style="font-size:1.35rem;letter-spacing:.22em;font-weight:700;cursor:pointer">${esc(authCode.code || '------')}</code>${btn('复制授权码', 'data-copy-auth-code title="点击或双击复制"', 'bxs bg')}</div><div class="t2xs mut">终端执行（支持单机/双击命令行或点“复制”，输入 6 位数字；或在登录页切“授权码”兑换）：</div>${codeBoxHtml(shortCurl, 'data-copy-auth-short', 'data-auth-short-code')}${codeBoxHtml(interactiveCurl, 'data-copy-auth-interactive', 'data-auth-interactive-code')}</div>`
+      : authCodeError
+        ? `<div class="alert alert-warn row rb wrap gxs"><span>${esc(authCodeError)}</span>${btn('重试开启授权码', 'data-enable-auth-code', 'bxs ba')}</div>`
+        : '';
+
+    const helperActionsHtml = hRb(
+      `${altCmds.length ? `<button type="button" class="link-btn txs" data-toggle-nocurl>${showNoCurl ? '收起备用命令' : 'OpenWrt without curl?'}</button>` : '<span></span>'}${!authCode?.enabled ? btn(authCodeLoading ? '开启中…' : '开启 6 位授权码 (5分钟)', `data-enable-auth-code${authCodeLoading ? ' disabled' : ''}`, 'bxs ba') : ''}`,
+      'wrap gxs',
+    );
+
+    const altHtml = hStk(
+      `${helperActionsHtml}${authCodeHtml}${
+        altCmds.length && showNoCurl
+          ? altCmds.map((alt, i) => codeBoxHtml(alt.command, `data-copy-alt="${i}"`, `data-alt-code="${i}"`)).join('') +
+            (activeTab === 'unix'
+              ? hStk(`${hMut('无 HTTPS 路由器 SSH 推送：', 't2xs')}${codeBoxHtml(getSshPushCmd(), 'data-copy-ssh-push', 'data-ssh-push-code')}`, 'sxs mt-1')
+              : '')
+          : ''
+      }`,
+      'sxs',
+    );
 
     const keyAlertHtml = autoKeyError
       ? `<div class="alert alert-warn row rb wrap gxs"><span>${esc(autoKeyError)}</span>${btn(`${icons.refresh()} ${activeKey ? '重试轮换' : '重试自动获取密钥'}`, 'data-retry-auto-key', 'bxs ba')}</div>`
@@ -168,8 +213,17 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
     onMount(panel, close) {
       const wrap = panel.querySelector('#inst-modal-wrap') as HTMLElement;
       let closed = false;
+      let authCodeTimer: number | null = null;
+      let lastSyncedStep = -1;
+      const stopAuthTimer = () => {
+        if (authCodeTimer !== null) {
+          window.clearTimeout(authCodeTimer);
+          authCodeTimer = null;
+        }
+      };
       const unreg = registerCleanup(() => {
         closed = true;
+        stopAuthTimer();
       });
       const enterHost = () => {
         unreg();
@@ -199,6 +253,66 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
           bar.innerHTML = detectorBarHtml();
           on(bar, '[data-enter-host]', enterHost);
           on(bar, '[data-check-online]', () => void pollOnline(true));
+        }
+      };
+
+      const startAuthTimer = () => {
+        stopAuthTimer();
+        if (!authCode?.enabled || closed) return;
+        const scheduleNext = () => {
+          authCodeTimer = window.setTimeout(() => {
+            authCodeTimer = null;
+            if (closed || !authCode?.enabled) return;
+            const expMs = authCode.expires_at ? Date.parse(authCode.expires_at) : 0;
+            if (expMs > 0 && Date.now() >= expMs) {
+              void loadAuthCode();
+              return;
+            }
+            const stepSec = authCode.step_seconds || 60;
+            const nowSec = Math.floor(Date.now() / 1000);
+            const rem = stepSec - (nowSec % stepSec) || stepSec;
+            const curStep = Math.floor(nowSec / stepSec);
+            const secEl = wrap.querySelector('#inst-auth-sec');
+            if (secEl) secEl.textContent = String(rem);
+            if (curStep !== lastSyncedStep) {
+              lastSyncedStep = curStep;
+              if (authCode.totp_secret) {
+                void computeTotp6Local(authCode.totp_secret, curStep).then((nextCode) => {
+                  if (closed || !authCode?.enabled) return;
+                  if (!nextCode) {
+                    void loadAuthCode();
+                    return;
+                  }
+                  authCode.code = nextCode;
+                  authCode.curl_command = `curl -fsSL ${origin}/i | sh`;
+                  const codeEl = wrap.querySelector('#inst-auth-code');
+                  if (codeEl) codeEl.textContent = nextCode;
+                });
+              } else {
+                void loadAuthCode();
+                return;
+              }
+            }
+            scheduleNext();
+          }, 1000);
+        };
+        scheduleNext();
+      };
+
+      const loadAuthCode = async () => {
+        try {
+          const res = await api.getDeviceAuthCode(params.deviceId);
+          if (closed) return;
+          authCode = res;
+          lastSyncedStep = Math.floor(Date.now() / ((res.step_seconds || 60) * 1000));
+          if (res.enabled) {
+            startAuthTimer();
+          } else {
+            stopAuthTimer();
+          }
+          paint();
+        } catch {
+          // Non-fatal: user can explicitly enable auth code
         }
       };
 
@@ -261,6 +375,12 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
           rotating = true;
           paint();
           await resolveDeviceKey(true);
+          if (authCode?.enabled) {
+            await api.disableDeviceAuthCode(params.deviceId).catch(() => {});
+          }
+          authCode = null;
+          authCodeError = '';
+          stopAuthTimer();
           confirmRotate = false;
           rotating = false;
           if (closed) return;
@@ -278,15 +398,62 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
         });
         on(wrap, '[data-enter-host]', enterHost);
         on(wrap, '[data-check-online]', () => void pollOnline(true));
-        on(wrap, '[data-copy-cmd]', () => void copyText(getCmd(), '已复制命令'));
-        on(wrap, '[data-copy-ssh-push]', () => void copyText(getSshPushCmd(), '已复制 SSH 命令'));
-        onAll(wrap, '[data-copy-alt]', (el) => {
-          const alt = noCurlCmds()[Number(el.dataset.copyAlt ?? '-1')];
-          if (alt) void copyText(alt.command, `已复制 ${alt.tool} 命令`);
+        let lastCodeCopyAt = 0;
+        const copyAuthDigits = (ev: Event) => {
+          ev.stopPropagation();
+          if (ev.type === 'dblclick') ev.preventDefault();
+          const code = authCode?.code;
+          if (!code) return;
+          const now = Date.now();
+          if (now - lastCodeCopyAt < 800) return;
+          lastCodeCopyAt = now;
+          void copyText(code, '已复制 6 位授权码', 'auth-code');
+        };
+        for (const evName of ['click', 'dblclick'] as const) {
+          on(wrap, '[data-copy-auth-code]', (_el, ev) => copyAuthDigits(ev), evName);
+          on(wrap, '#inst-auth-code', (_el, ev) => copyAuthDigits(ev), evName);
+        }
+        on(wrap, '[data-enable-auth-code]', async () => {
+          if (authCodeLoading) return;
+          authCodeLoading = true;
+          authCodeError = '';
+          paint();
+          try {
+            const res = await api.enableDeviceAuthCode(params.deviceId);
+            if (closed) return;
+            authCode = res;
+            lastSyncedStep = Math.floor(Date.now() / ((res.step_seconds || 60) * 1000));
+            startAuthTimer();
+            toast('已开启 6 位动态授权码（每分钟轮换）', 'ok');
+          } catch (err) {
+            authCodeError = err instanceof ApiError ? err.message : '开启授权码失败';
+          } finally {
+            authCodeLoading = false;
+            if (!closed) paint();
+          }
+        });
+        on(wrap, '[data-disable-auth-code]', async () => {
+          if (authCodeLoading) return;
+          authCodeLoading = true;
+          paint();
+          try {
+            await api.disableDeviceAuthCode(params.deviceId);
+            if (closed) return;
+            authCode = { enabled: false, step_seconds: 60, max_uses: 5, remaining_uses: 0 };
+            authCodeError = '';
+            stopAuthTimer();
+            toast('已关闭授权码接入', 'info');
+          } catch (err) {
+            authCodeError = err instanceof ApiError ? err.message : '关闭授权码失败';
+          } finally {
+            authCodeLoading = false;
+            if (!closed) paint();
+          }
         });
       };
       paint();
       void pollOnline(false);
+      void loadAuthCode();
 
       return unreg;
     },

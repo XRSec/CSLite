@@ -8,6 +8,31 @@ is_writable_dir() {
 	return 1
 }
 
+path_dir() {
+	case "${1:-}" in
+		*/*)
+			_pd="${1%/*}"
+			[ -n "$_pd" ] && printf '%s' "$_pd" || printf '/'
+			;;
+		*) printf '.' ;;
+	esac
+}
+
+current_uid() {
+	if command -v id >/dev/null 2>&1; then
+		_uid="$(id -u 2>/dev/null || true)"
+		case "$_uid" in
+			''|*[!0-9]*) ;;
+			*) printf '%s' "$_uid"; return 0 ;;
+		esac
+	fi
+	if [ -n "${EUID:-}" ]; then
+		printf '%s' "$EUID"
+		return 0
+	fi
+	printf '0'
+}
+
 is_termux() {
 	[ -n "${TERMUX_VERSION:-}" ] || [ -d /data/data/com.termux/files/usr ] || [ -d /data/data/com.termux ]
 }
@@ -21,15 +46,32 @@ detect_os() {
 		printf 'openwrt'
 		return 0
 	fi
-	case "$(uname -s 2>/dev/null || echo Linux)" in
+	_uname_s="$(uname -s 2>/dev/null || /usr/bin/uname -s 2>/dev/null || sysctl -n kern.ostype 2>/dev/null || /usr/sbin/sysctl -n kern.ostype 2>/dev/null || true)"
+	if [ -z "$_uname_s" ]; then
+		if [ -d /System/Library/CoreServices ] || [ -f /System/Library/CoreServices/SystemVersion.plist ] || [ -x /usr/bin/sw_vers ]; then
+			_uname_s="Darwin"
+		elif [ -d /proc ] || [ -f /etc/os-release ]; then
+			_uname_s="Linux"
+		fi
+	fi
+	case "$_uname_s" in
 		Darwin*) printf 'macos' ;;
 		Linux*) printf 'linux' ;;
-		*) echo "Unsupported OS: $(uname -s 2>/dev/null || echo unknown)" >&2; exit 1 ;;
+		*) echo "Unsupported OS: ${_uname_s:-unknown}" >&2; exit 1 ;;
 	esac
 }
 
 detect_arch() {
-	m="$(uname -m 2>/dev/null || echo amd64)"
+	m="$(uname -m 2>/dev/null || /usr/bin/uname -m 2>/dev/null || sysctl -n hw.machine 2>/dev/null || /usr/sbin/sysctl -n hw.machine 2>/dev/null || arch 2>/dev/null || /usr/bin/arch 2>/dev/null || true)"
+	if [ -z "$m" ]; then
+		_arm64="$(sysctl -n hw.optional.arm64 2>/dev/null || /usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+		if [ "$_arm64" = "1" ]; then
+			m="arm64"
+		elif [ -r /proc/cpuinfo ]; then
+			m="$(LC_ALL=C sed -n 's/^Architecture[[:space:]]*:[[:space:]]*//p; s/^machine[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | head -n 1 || true)"
+		fi
+	fi
+	[ -z "$m" ] && m="amd64"
 	case "$m" in
 		x86_64|amd64) printf 'amd64' ;;
 		aarch64|arm64|armv8*) printf 'arm64' ;;

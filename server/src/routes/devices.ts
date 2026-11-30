@@ -11,14 +11,20 @@ import {
   type UpgradeDeviceResponse,
 } from '../../../shared/types';
 import type { SqlParam, SqlStatement } from '../db/driver';
-import { generateId, unsealApiKeySecret } from '../lib/crypto';
+import { generateId } from '../lib/crypto';
 import {
   buildBoundKeyInsertStmt,
   buildDeployKeyResponse,
   buildInstallCommands,
   createBoundDeviceKeyParams,
   pickInstallCommand,
+  resolveOrCreateDeviceKey,
 } from '../lib/device-deploy';
+import {
+  disableDeviceAuthCode,
+  enableDeviceAuthCode,
+  getDeviceAuthCode,
+} from '../lib/auth-codes';
 import {
   buildReplaceDeviceGroupsStmts,
   loadDeviceGroupIdsMap,
@@ -184,6 +190,7 @@ export function createDeviceRoutes(): Hono<AppEnv> {
     const config = c.get('config');
     const deviceId = c.req.query('device_id')?.trim();
     const tzQuery = c.req.query('tz')?.trim();
+    const dense = c.req.query('dense') === '1' || c.req.query('dense') === 'true';
     const runtimeCfg = await resolveRuntimeConfig(driver, config);
     const timeZone =
       tzQuery && isValidTimeZone(tzQuery)
@@ -219,6 +226,7 @@ export function createDeviceRoutes(): Hono<AppEnv> {
       timeZone,
       heartbeatInterval: runtimeCfg.heartbeatInterval,
       pollInterval: runtimeCfg.pollInterval,
+      dense,
     });
     return ok(c, history);
   });
@@ -497,69 +505,14 @@ export function createDeviceRoutes(): Hono<AppEnv> {
     const body = await readJsonBody<Partial<DeviceDeployKeyRequest>>(c, config.maxPayloadBytes);
     const rotate = body.rotate === true;
     const origin = getRequestOrigin(c);
-
-    if (!rotate) {
-      const existing = await driver.get<{
-        id: string;
-        name: string;
-        key_prefix: string;
-        key_secret: string | null;
-        created_at: string;
-      }>(
-        'SELECT id, name, key_prefix, key_secret, created_at FROM api_keys WHERE device_id = ? ORDER BY created_at DESC LIMIT 1',
-        [row.id],
-      );
-      if (existing) {
-        const rawKey = await unsealApiKeySecret(existing.key_secret, config.encryptionKey);
-        if (rawKey) {
-          return ok(
-            c,
-            buildDeployKeyResponse(
-              origin,
-              row,
-              {
-                id: existing.id,
-                name: existing.name,
-                api_key: rawKey,
-                key_prefix: existing.key_prefix,
-                created_at: existing.created_at,
-              },
-              false,
-              false,
-            ),
-          );
-        }
-      }
-    }
-
-    const ownerExists = await driver.get<{ id: number }>(
-      'SELECT id FROM users WHERE id = ? LIMIT 1',
-      [Number(row.owner_id)],
+    const resolved = await resolveOrCreateDeviceKey(
+      driver,
+      config,
+      row,
+      user,
+      getClientIp(c),
+      rotate,
     );
-    const targetUserId = ownerExists ? Number(ownerExists.id) : user.id;
-    const nowIso = new Date().toISOString();
-    const boundKey = await createBoundDeviceKeyParams(
-      targetUserId,
-      row.id,
-      row.name,
-      nowIso,
-      config.encryptionKey,
-    );
-
-    await driver.batch([
-      { sql: 'DELETE FROM api_keys WHERE device_id = ?', params: [row.id] },
-      buildBoundKeyInsertStmt(boundKey),
-    ]);
-
-    await writeAuditLog(driver, {
-      userId: user.id,
-      username: user.username,
-      action: rotate ? 'rotate_device_api_key' : 'bind_device_api_key',
-      targetId: row.id,
-      ip: getClientIp(c),
-      detail: `${row.name} (${boundKey.id})`,
-      timestamp: nowIso,
-    });
 
     return ok(
       c,
@@ -567,16 +520,84 @@ export function createDeviceRoutes(): Hono<AppEnv> {
         origin,
         row,
         {
-          id: boundKey.id,
-          name: boundKey.name,
-          api_key: boundKey.rawKey,
-          key_prefix: boundKey.keyPrefix,
-          created_at: nowIso,
+          id: resolved.id,
+          name: resolved.name,
+          api_key: resolved.apiKey,
+          key_prefix: resolved.keyPrefix,
+          created_at: resolved.createdAt,
         },
-        true,
-        Boolean(rotate),
+        resolved.created,
+        resolved.created && rotate,
       ),
     );
+  });
+
+  router.get('/:id/auth-code', async (c) => {
+    const id = c.req.param('id');
+    const driver = c.get('driver');
+    const user = c.get('user');
+
+    const row = await driver.get<{ id: string; owner_id: number }>(
+      'SELECT id, owner_id FROM devices WHERE id = ? LIMIT 1',
+      [id],
+    );
+    if (!row) {
+      return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Device not found', 404);
+    }
+    if (Number(row.owner_id) !== user.id && user.role !== UserRole.ADMIN) {
+      return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
+    }
+
+    return ok(c, await getDeviceAuthCode(driver, getRequestOrigin(c), row.id));
+  });
+
+  router.post('/:id/auth-code', async (c) => {
+    const id = c.req.param('id');
+    const driver = c.get('driver');
+    const user = c.get('user');
+    const config = c.get('config');
+
+    const row = await driver.get<{ id: string; name: string; platform: string; owner_id: number }>(
+      'SELECT id, name, platform, owner_id FROM devices WHERE id = ? LIMIT 1',
+      [id],
+    );
+    if (!row) {
+      return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Device not found', 404);
+    }
+    if (Number(row.owner_id) !== user.id && user.role !== UserRole.ADMIN) {
+      return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
+    }
+
+    const origin = getRequestOrigin(c);
+    const resolved = await resolveOrCreateDeviceKey(driver, config, row, user, getClientIp(c), false);
+    const res = await enableDeviceAuthCode(driver, config, {
+      origin,
+      deviceId: row.id,
+      userId: user.id,
+      rawApiKey: resolved.apiKey,
+    });
+
+    return ok(c, res, 'Auth code enabled', 201);
+  });
+
+  router.delete('/:id/auth-code', async (c) => {
+    const id = c.req.param('id');
+    const driver = c.get('driver');
+    const user = c.get('user');
+
+    const row = await driver.get<{ id: string; owner_id: number }>(
+      'SELECT id, owner_id FROM devices WHERE id = ? LIMIT 1',
+      [id],
+    );
+    if (!row) {
+      return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Device not found', 404);
+    }
+    if (Number(row.owner_id) !== user.id && user.role !== UserRole.ADMIN) {
+      return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
+    }
+
+    await disableDeviceAuthCode(driver, row.id);
+    return ok(c, { enabled: false }, 'Auth code disabled');
   });
 
   router.post('/:id/upgrade', async (c) => {

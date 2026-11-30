@@ -107,10 +107,17 @@ if [ -z "$DEVICE_ID" ]; then
 	DEVICE_ID="${CSLITE_DEVICE_ID:-}"
 fi
 
-if [ -z "$SERVER" ] || [ -z "$API_KEY" ]; then
-	echo "Error: --server and --key (or CSLITE_SERVER and CSLITE_API_KEY) are required." >&2
+if [ -z "$SERVER" ]; then
+	echo "Error: --server (or CSLITE_SERVER) is required." >&2
 	usage
 	exit 1
+fi
+if [ -z "$API_KEY" ]; then
+	if [ "${CSLITE_NON_INTERACTIVE:-0}" = "1" ] || [ ! -r /dev/tty ]; then
+		echo "Error: --key (or CSLITE_API_KEY) is required." >&2
+		usage
+		exit 1
+	fi
 fi
 
 SERVER_BASE="$SERVER"

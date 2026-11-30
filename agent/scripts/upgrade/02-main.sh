@@ -28,15 +28,15 @@ verify_upgrade_payload() {
 	file="$1"; mode="$2"; os_kind="$3"
 	[ -s "$file" ] || return 1
 	if [ "$mode" = "lite" ]; then
-		first="$(sed -n '1p' "$file" 2>/dev/null | tr -d '\r' || true)"
+		first="$(sed -n '1p' "$file" 2>/dev/null | LC_ALL=C tr -d '\r' || true)"
 		case "$first" in "#!"*) return 0 ;; *) return 1 ;; esac
 	fi
-	sz="$(wc -c < "$file" 2>/dev/null | tr -d ' ' || echo 0)"
+	sz="$(wc -c < "$file" 2>/dev/null | LC_ALL=C tr -d ' \t\r\n' || echo 0)"
 	case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
 	[ "$sz" -ge 1024 ] || return 1
 	magic=""
 	if command -v od >/dev/null 2>&1; then
-		magic="$(dd if="$file" bs=1 count=4 2>/dev/null | od -A n -t x1 2>/dev/null | tr -d ' \t\r\n' || true)"
+		magic="$(dd if="$file" bs=1 count=4 2>/dev/null | od -A n -t x1 2>/dev/null | LC_ALL=C tr -d ' \t\r\n' || true)"
 	elif command -v hexdump >/dev/null 2>&1; then
 		magic="$(dd if="$file" bs=1 count=4 2>/dev/null | hexdump -v -e '1/1 "%02x"' 2>/dev/null || true)"
 	fi
@@ -47,7 +47,7 @@ verify_upgrade_payload() {
 			*) [ "$magic" = "7f454c46" ] && return 0 || return 1 ;;
 		esac
 	fi
-	head_txt="$(dd if="$file" bs=1 count=32 2>/dev/null | tr -d '\0' || true)"
+	head_txt="$(dd if="$file" bs=1 count=32 2>/dev/null | LC_ALL=C tr -d '\0' || true)"
 	case "$head_txt" in ""|'<'*|'#'*|'{'*) return 1 ;; esac
 	return 0
 }
@@ -62,13 +62,13 @@ detect_restart_kind() {
 		printf 'openrc'; return 0
 	fi
 	if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-		if [ "$(id -u)" -ne 0 ] && systemctl --user status cslite-agent >/dev/null 2>&1; then
+		if [ "$(current_uid)" -ne 0 ] && systemctl --user status cslite-agent >/dev/null 2>&1; then
 			printf 'systemd-user'; return 0
 		fi
 		printf 'systemd'; return 0
 	fi
 	if [ "$OS" = "macos" ] && command -v launchctl >/dev/null 2>&1; then
-		if [ "$(id -u)" -eq 0 ]; then printf 'launchd-system'; else printf 'launchd-user'; fi
+		if [ "$(current_uid)" -eq 0 ]; then printf 'launchd-system'; else printf 'launchd-user'; fi
 		return 0
 	fi
 	printf 'nohup'
@@ -82,7 +82,7 @@ restart_agent() {
 		systemd) systemctl restart cslite-agent ;;
 		systemd-user) systemctl --user restart cslite-agent ;;
 		launchd-system) launchctl kickstart -k system/com.cslite.agent ;;
-		launchd-user) launchctl kickstart -k "gui/$(id -u)/com.cslite.agent" ;;
+		launchd-user) launchctl kickstart -k "gui/$(current_uid)/com.cslite.agent" ;;
 		*)
 			for pf in /var/run/cslite-agent.pid /tmp/cslite-agent.pid /tmp/cslite-agent-lite.pid; do
 				if [ -f "$pf" ]; then
@@ -165,6 +165,23 @@ verify_upgrade_payload "$TMP_FILE" "$MODE" "$OS" || {
 }
 chmod 0755 "$TMP_FILE"
 mv "$TMP_FILE" "$TARGET_BIN"
+if [ "$MODE" = "full" ] && [ -z "$BIN_URL" ]; then
+	DAEMON_BIN="$(find_target_bin cslite-daemon || true)"
+	if [ -n "$DAEMON_BIN" ]; then
+		if [ "$VERSION" = "latest" ]; then
+			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-daemon-${BIN_OS}-${ARCH}"
+		else
+			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-daemon-${BIN_OS}-${ARCH}"
+		fi
+		TMP_DAEMON="${DAEMON_BIN}.new.$$"
+		if fetch_file "$DAEMON_URL" "$TMP_DAEMON" "$DL_TOOL" 30 2>/dev/null && verify_upgrade_payload "$TMP_DAEMON" "full" "$OS"; then
+			chmod 0755 "$TMP_DAEMON"
+			mv "$TMP_DAEMON" "$DAEMON_BIN"
+		else
+			rm -f "$TMP_DAEMON"
+		fi
+	fi
+fi
 trap - EXIT INT TERM
 
 if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" != "1" ]; then

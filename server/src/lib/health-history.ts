@@ -106,17 +106,37 @@ function buildBuckets(
   range: HealthHistoryRange,
   nowMs: number,
   fmt: Intl.DateTimeFormat,
+  dense = false,
 ): {
   granularity: '5m' | 'hour' | 'day';
   bucketSeconds: number;
   buckets: InternalBucket[];
 } {
   if (range === '1h') {
-    const stepMs = 300_000;
+    const count = dense ? 120 : 12;
+    const stepMs = dense ? 30_000 : 300_000;
     const curStart = Math.floor(nowMs / stepMs) * stepMs;
     const buckets: InternalBucket[] = [];
-    for (let i = 0; i < 12; i++) {
-      const startMs = curStart - (11 - i) * stepMs;
+    for (let i = 0; i < count; i++) {
+      const startMs = curStart - (count - 1 - i) * stepMs;
+      const p = getZonedParts(startMs, fmt);
+      const secSuffix = dense ? `:${pad2(p.second)}` : '';
+      buckets.push({
+        startMs,
+        endMs: startMs + stepMs,
+        label: `${pad2(p.hour)}:${pad2(p.minute)}${secSuffix}`,
+      });
+    }
+    return { granularity: '5m', bucketSeconds: Math.round(stepMs / 1000), buckets };
+  }
+
+  if (range === '24h') {
+    const count = dense ? 96 : 24;
+    const stepMs = dense ? 900_000 : 3_600_000;
+    const curStart = Math.floor(nowMs / stepMs) * stepMs;
+    const buckets: InternalBucket[] = [];
+    for (let i = 0; i < count; i++) {
+      const startMs = curStart - (count - 1 - i) * stepMs;
       const p = getZonedParts(startMs, fmt);
       buckets.push({
         startMs,
@@ -124,23 +144,41 @@ function buildBuckets(
         label: `${pad2(p.hour)}:${pad2(p.minute)}`,
       });
     }
-    return { granularity: '5m', bucketSeconds: 300, buckets };
+    return { granularity: 'hour', bucketSeconds: Math.round(stepMs / 1000), buckets };
   }
 
-  if (range === '24h') {
+  if (dense && range === '7d') {
+    const count = 168;
     const stepMs = 3_600_000;
     const curStart = Math.floor(nowMs / stepMs) * stepMs;
     const buckets: InternalBucket[] = [];
-    for (let i = 0; i < 24; i++) {
-      const startMs = curStart - (23 - i) * stepMs;
+    for (let i = 0; i < count; i++) {
+      const startMs = curStart - (count - 1 - i) * stepMs;
       const p = getZonedParts(startMs, fmt);
       buckets.push({
         startMs,
         endMs: startMs + stepMs,
-        label: `${pad2(p.hour)}:${p.minute === 0 ? '00' : pad2(p.minute)}`,
+        label: `${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:00`,
       });
     }
     return { granularity: 'hour', bucketSeconds: 3600, buckets };
+  }
+
+  if (dense && range === '30d') {
+    const count = 120;
+    const stepMs = 21_600_000;
+    const curStart = Math.floor(nowMs / stepMs) * stepMs;
+    const buckets: InternalBucket[] = [];
+    for (let i = 0; i < count; i++) {
+      const startMs = curStart - (count - 1 - i) * stepMs;
+      const p = getZonedParts(startMs, fmt);
+      buckets.push({
+        startMs,
+        endMs: startMs + stepMs,
+        label: `${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:00`,
+      });
+    }
+    return { granularity: 'day', bucketSeconds: 21600, buckets };
   }
 
   const days = range === '7d' ? 7 : 30;
@@ -183,16 +221,19 @@ export async function buildDeviceHealthHistory(
     nowMs?: number;
     heartbeatInterval?: number;
     pollInterval?: number;
+    dense?: boolean;
   },
 ): Promise<HealthHistoryResponse> {
   const effectiveHeartbeatInterval = opts.heartbeatInterval ?? config.heartbeatInterval;
   const effectivePollInterval = opts.pollInterval ?? config.pollInterval;
   const nowMs = opts.nowMs ?? Date.now();
   const fmt = getFormatter(opts.timeZone);
+  const dense = Boolean(opts.dense);
   const { granularity, bucketSeconds, buckets: internalBuckets } = buildBuckets(
     opts.range,
     nowMs,
     fmt,
+    dense,
   );
   const bucketCount = internalBuckets.length;
 
@@ -232,7 +273,18 @@ export async function buildDeviceHealthHistory(
     devCounts.set(id, new Array<number>(bucketCount).fill(0));
   }
 
-  const sinceIso = new Date(internalBuckets[0]!.startMs).toISOString();
+  const hbSec = Math.max(10, effectiveHeartbeatInterval);
+  const onlineThresholdMs = Math.max(effectiveHeartbeatInterval * 3, 90) * 1000;
+  const subHeartbeatGraceMs = Math.max(hbSec * 1.5, 90) * 1000;
+  const isSubHeartbeatBucket = bucketSeconds < hbSec;
+  const devLogTimesMs = new Map<string, number[]>();
+  for (const id of deviceIds) {
+    devLogTimesMs.set(id, []);
+  }
+
+  const sinceIso = new Date(
+    internalBuckets[0]!.startMs - (isSubHeartbeatBucket ? onlineThresholdMs : 0),
+  ).toISOString();
   const minRows = await driver.all<{ device_id: string; min_ts: string | null }>(
     `SELECT device_id, MIN(timestamp) AS min_ts FROM device_logs WHERE type IN ('heartbeat', 'health_online') AND ${devClause} GROUP BY device_id`,
     deviceIds,
@@ -243,23 +295,26 @@ export async function buildDeviceHealthHistory(
     earliestTelemetryByDevice.set(r.device_id, Number.isFinite(parsed) ? parsed : null);
   }
 
-  if (opts.range === '1h') {
-    const firstStartMs = internalBuckets[0]!.startMs;
+  const firstStartMs = internalBuckets[0]!.startMs;
+  const stepMs = bucketSeconds * 1000;
+  if (opts.range === '1h' || (dense && opts.range === '24h')) {
     const rows = await driver.all<{ device_id: string; timestamp: string }>(
-      `SELECT device_id, timestamp FROM device_logs WHERE type IN ('heartbeat', 'health_online') AND timestamp >= ? AND ${devClause}`,
+      `SELECT device_id, timestamp FROM device_logs WHERE type IN ('heartbeat', 'health_online') AND timestamp >= ? AND ${devClause} ORDER BY timestamp ASC`,
       [sinceIso, ...deviceIds],
     );
     for (const r of rows) {
       const ts = Date.parse(r.timestamp);
       if (!Number.isFinite(ts)) continue;
-      const idx = Math.floor((ts - firstStartMs) / 300_000);
+      if (isSubHeartbeatBucket) {
+        devLogTimesMs.get(r.device_id)?.push(ts);
+      }
+      const idx = Math.floor((ts - firstStartMs) / stepMs);
       if (idx >= 0 && idx < bucketCount) {
         const arr = devCounts.get(r.device_id);
         if (arr) arr[idx] = (arr[idx] ?? 0) + 1;
       }
     }
-  } else if (opts.range === '24h') {
-    const firstStartMs = internalBuckets[0]!.startMs;
+  } else if (opts.range === '24h' || (dense && (opts.range === '7d' || opts.range === '30d'))) {
     const rows = await driver.all<{ device_id: string; bkey: string; cnt: number }>(
       `SELECT device_id, SUBSTR(timestamp, 1, 13) AS bkey, COUNT(*) AS cnt FROM device_logs WHERE type IN ('heartbeat', 'health_online') AND timestamp >= ? AND ${devClause} GROUP BY device_id, SUBSTR(timestamp, 1, 13)`,
       [sinceIso, ...deviceIds],
@@ -267,7 +322,7 @@ export async function buildDeviceHealthHistory(
     for (const r of rows) {
       const hourMs = Date.parse(`${r.bkey}:00:00.000Z`);
       if (!Number.isFinite(hourMs)) continue;
-      const idx = Math.floor((hourMs - firstStartMs) / 3_600_000);
+      const idx = Math.floor((hourMs - firstStartMs) / stepMs);
       if (idx >= 0 && idx < bucketCount) {
         const arr = devCounts.get(r.device_id);
         if (arr) arr[idx] = (arr[idx] ?? 0) + Number(r.cnt || 0);
@@ -292,9 +347,6 @@ export async function buildDeviceHealthHistory(
       }
     }
   }
-
-  const hbSec = Math.max(10, effectiveHeartbeatInterval);
-  const onlineThresholdMs = Math.max(effectiveHeartbeatInterval * 3, 90) * 1000;
 
   const deviceSlotStatuses = new Map<string, HealthBucketStatus[]>();
   const devicePctSums = new Map<string, { sum: number; count: number }>();
@@ -348,7 +400,34 @@ export async function buildDeviceHealthHistory(
       let effectiveActual = actual;
       let slotStatus: HealthBucketStatus;
 
-      if (isLast && actual === 0) {
+      if (isSubHeartbeatBucket) {
+        const probeMs = Math.min(b.endMs, nowMs);
+        const times = devLogTimesMs.get(d.id) ?? [];
+        let latestBefore = -1;
+        for (let k = times.length - 1; k >= 0; k--) {
+          if (times[k]! <= probeMs) {
+            latestBefore = times[k]!;
+            break;
+          }
+        }
+        if (latestBefore > 0) {
+          const ageMs = probeMs - latestBefore;
+          if (ageMs <= subHeartbeatGraceMs) {
+            effectiveActual = Math.max(actual, 1);
+            slotStatus = isLast && !currentlyOnline ? 'warn' : 'ok';
+          } else if (ageMs <= onlineThresholdMs) {
+            effectiveActual = actual;
+            slotStatus = 'warn';
+          } else {
+            slotStatus = isLast && currentlyOnline ? 'ok' : 'err';
+          }
+        } else if (isLast && currentlyOnline && elapsedSec < hbSec * 1.5) {
+          effectiveActual = 1;
+          slotStatus = 'ok';
+        } else {
+          slotStatus = isLast && currentlyOnline ? 'ok' : 'err';
+        }
+      } else if (isLast && actual === 0) {
         if (currentlyOnline && (elapsedSec < hbSec * 1.5 || earliestTelemetryMs === null)) {
           effectiveActual = 1;
           slotStatus = 'ok';

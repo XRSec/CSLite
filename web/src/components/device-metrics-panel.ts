@@ -4,7 +4,7 @@ import { icons } from '../icons';
 import { derivePollHealth, derivePollHealthSlots, formatCadence, type PollSchedule } from '../lib/poll-health';
 import { getTelemetrySeries } from '../state';
 import { clampPercent, esc, formatDate, formatDuration, formatElapsed, formatMemory, formatRate, formatRelativeZh, getMemoryPercent, stripAnsi } from '../utils';
-import { bindUptimeTooltips, exitCodeBadge, healthTimelineHtml, metricBar, statusBadge, uptimeDotsHtml } from './badges';
+import { bindAdaptiveDotStrips, bindUptimeTooltips, exitCodeBadge, healthTimelineHtml, metricBar, statusBadge, uptimeDotsHtml } from './badges';
 import { bindChartTooltips, networkBarChartHtml, singleBarChartHtml, type NetChartMode } from './charts';
 import type { DetailTab, HealthProbeState } from './device-detail-panels';
 import { bindCopyButtons, btn, copyBtnHtml, hCard, hLnk, hMono, hMs, hMut, hPre, hRb, hRow, hRw, hTag, onAll, tabsHtml } from './ui';
@@ -55,10 +55,10 @@ export function renderDeviceMetricsPanel(panel: HTMLElement, st: MetricsPanelCon
   const healthLoading = st.getHealthLoading();
   const netMode = st.getNetMode();
   const rangeMeta: Record<HealthHistoryRange, [string, string]> = {
-    '1h': ['1小时', '5m/格'],
-    '24h': ['24小时', '1h/格'],
-    '7d': ['7天', '1d/格'],
-    '30d': ['30天', '1d/格'],
+    '1h': ['1小时', '30s/格'],
+    '24h': ['24小时', '15m/格'],
+    '7d': ['7天', '1h/格'],
+    '30d': ['30天', '6h/格'],
   };
   const rangeTabs = tabsHtml(
     [['live', '实时'], ['1h', '1小时'], ['24h', '24小时'], ['7d', '7天'], ['30d', '30天']],
@@ -69,7 +69,7 @@ export function renderDeviceMetricsPanel(panel: HTMLElement, st: MetricsPanelCon
 
   let passiveBadgeHtml = `<span class="bdg ${health.badgeCls}"><span class="dot"></span>${esc(health.label)}</span>`;
   let passiveSubHtml = `被动轮询 · 最近轮询请求：${esc(formatRelativeZh(device.last_seen))}${lastPollAt !== '--' ? ` (${esc(lastPollAt)})` : ''}`;
-  let passiveBodyHtml = `<div class="up-wrap">${uptimeDotsHtml(derivePollHealthSlots(device, 24, Date.now(), pollSec, hbSec), { lg: true, label: health.label, windowSec: pollSec })}<div class="rb t2xs mut mt-1"><span>24 窗口前</span><span>${esc(formatCadence(pollSec))}/格</span><span>当前</span></div></div>`;
+  let passiveBodyHtml = `<div class="up-wrap">${uptimeDotsHtml(derivePollHealthSlots(device, 60, Date.now(), pollSec, hbSec), { lg: true, label: health.label, windowSec: pollSec })}<div class="rb t2xs mut mt-1"><span>60 窗口前</span><span>${esc(formatCadence(pollSec))}/格</span><span>当前</span></div></div>`;
 
   if (healthRange !== 'live') {
     const [shortLbl, descLbl] = rangeMeta[healthRange];
@@ -143,6 +143,7 @@ export function renderDeviceMetricsPanel(panel: HTMLElement, st: MetricsPanelCon
 
   bindChartTooltips(panel);
   bindUptimeTooltips(panel);
+  bindAdaptiveDotStrips(panel);
   bindCopyButtons(panel);
   onAll(panel, '[data-dd-hrange]', (b) => {
     const next = b.dataset.ddHrange as 'live' | HealthHistoryRange | undefined;
@@ -156,7 +157,7 @@ export function renderDeviceMetricsPanel(panel: HTMLElement, st: MetricsPanelCon
     st.setHealthLoading(true);
     renderDeviceMetricsPanel(panel, st);
     api
-      .getHealthHistory({ range: next, device_id: device.id, tz: st.resolveTzParam() })
+      .getHealthHistory({ range: next, device_id: device.id, tz: st.resolveTzParam(), dense: 1 })
       .then((res) => {
         if (st.isStale() || seq !== st.getHealthReqSeq()) return;
         healthCache[next] = res;

@@ -1,0 +1,569 @@
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::client::{default_user_agent, Client};
+use crate::config::{clear_state, load_state, save_state, AgentState, Config, DEFAULT_VERSION};
+use crate::exec::execute_command;
+use crate::metrics::{detect_platform, MetricsCollector, PlatformInfo};
+use crate::protocol::{
+    CommandTask, HeartbeatRequest, PollCommandsRequest, RegisterRequest, ResultRequest,
+};
+
+const MAX_WORKERS: usize = 4;
+const FAST_POLL_INTERVAL_SEC: u64 = 1;
+const FAST_POLL_BURST_SEC: u64 = 15;
+
+static STOP_FLAG: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_sig(_sig: libc::c_int) {
+    STOP_FLAG.store(true, Ordering::SeqCst);
+}
+
+pub fn install_signal_handlers() {
+    #[cfg(unix)]
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handle_sig as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+    }
+}
+
+pub fn should_stop() -> bool {
+    STOP_FLAG.load(Ordering::SeqCst)
+}
+
+pub fn reset_stop_flag() {
+    STOP_FLAG.store(false, Ordering::SeqCst);
+}
+
+pub fn now_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let t = secs as _;
+        libc::gmtime_r(&t, &mut tm);
+        return format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{secs}")
+    }
+}
+
+pub fn unix_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+struct SharedState {
+    agent_id: String,
+    device_id: String,
+    poll_interval: u64,
+    heartbeat_interval: u64,
+    in_flight: HashSet<String>,
+    fast_poll_until: Option<Instant>,
+}
+
+pub struct AgentRuntime {
+    cfg: Config,
+    client: Client,
+    platform: PlatformInfo,
+    version: String,
+    shared: Mutex<SharedState>,
+    reg_lock: Mutex<()>,
+    metrics_lock: Mutex<()>,
+    collector: Mutex<MetricsCollector>,
+    last_metrics_sync_sec: AtomicU64,
+}
+
+impl AgentRuntime {
+    pub fn new(cfg: Config, version: &str) -> Result<Arc<Self>, String> {
+        let ver = if version.trim().is_empty() {
+            DEFAULT_VERSION
+        } else {
+            version.trim()
+        };
+        let ua = if cfg.user_agent.trim().is_empty() {
+            default_user_agent(ver)
+        } else {
+            cfg.user_agent.clone()
+        };
+        let client = Client::new(&cfg.server, &cfg.api_key, &ua, &cfg.referer)?;
+        let poll_interval = cfg.poll_interval.max(1);
+        let heartbeat_interval = cfg.heartbeat_interval.max(1);
+        let platform = detect_platform();
+        Ok(Arc::new(Self {
+            cfg,
+            client,
+            platform,
+            version: ver.to_string(),
+            shared: Mutex::new(SharedState {
+                agent_id: String::new(),
+                device_id: String::new(),
+                poll_interval,
+                heartbeat_interval,
+                in_flight: HashSet::new(),
+                fast_poll_until: None,
+            }),
+            reg_lock: Mutex::new(()),
+            metrics_lock: Mutex::new(()),
+            collector: Mutex::new(MetricsCollector::new()),
+            last_metrics_sync_sec: AtomicU64::new(0),
+        }))
+    }
+
+    fn identity(&self) -> (String, String) {
+        let g = self.shared.lock().unwrap();
+        (g.agent_id.clone(), g.device_id.clone())
+    }
+
+    fn set_identity(&self, agent_id: String, device_id: String) {
+        let mut g = self.shared.lock().unwrap();
+        g.agent_id = agent_id;
+        g.device_id = device_id;
+    }
+
+    fn apply_server_intervals(&self, hb: u64, poll: u64) {
+        let mut g = self.shared.lock().unwrap();
+        if !self.cfg.explicit_heartbeat && hb > 0 {
+            g.heartbeat_interval = hb;
+        }
+        if !self.cfg.explicit_poll && poll > 0 {
+            g.poll_interval = poll;
+        }
+    }
+
+    fn intervals(&self) -> (u64, u64) {
+        let g = self.shared.lock().unwrap();
+        (g.heartbeat_interval, g.poll_interval)
+    }
+
+    fn available_slots(&self) -> usize {
+        let g = self.shared.lock().unwrap();
+        MAX_WORKERS.saturating_sub(g.in_flight.len())
+    }
+
+    fn mark_in_flight(&self, key: &str) -> bool {
+        if key.is_empty() {
+            return true;
+        }
+        let mut g = self.shared.lock().unwrap();
+        g.in_flight.insert(key.to_string())
+    }
+
+    fn clear_in_flight(&self, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        let mut g = self.shared.lock().unwrap();
+        g.in_flight.remove(key);
+    }
+
+    fn trigger_fast_poll(&self) {
+        let mut g = self.shared.lock().unwrap();
+        g.fast_poll_until = Some(Instant::now() + Duration::from_secs(FAST_POLL_BURST_SEC));
+    }
+
+    fn next_poll_delay(&self) -> Duration {
+        let g = self.shared.lock().unwrap();
+        let base = g.poll_interval.max(1);
+        let fast = g.fast_poll_until.is_some_and(|t| Instant::now() < t);
+        if fast && base > FAST_POLL_INTERVAL_SEC {
+            Duration::from_secs(FAST_POLL_INTERVAL_SEC)
+        } else {
+            Duration::from_secs(base)
+        }
+    }
+
+    pub fn ensure_registered(&self) -> Result<(), String> {
+        let _guard = self.reg_lock.lock().unwrap();
+        if !self.cfg.state_path.as_os_str().is_empty() {
+            if let Ok(st) = load_state(&self.cfg.state_path) {
+                if st.server_url == self.client.base_url()
+                    && (self.cfg.device_id.is_empty() || st.device_id == self.cfg.device_id)
+                {
+                    self.set_identity(st.agent_id.clone(), st.device_id.clone());
+                    eprintln!(
+                        "[cslite-agent] loaded persisted state agent_id={} device_id={}",
+                        st.agent_id, st.device_id
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        self.register_locked(&self.cfg.device_id)
+    }
+
+    pub fn ensure_registered_with_retry(&self) -> Result<(), String> {
+        let mut backoff = 1u64;
+        loop {
+            if should_stop() {
+                return Err("stopped".into());
+            }
+            match self.ensure_registered() {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    eprintln!("[cslite-agent] registration failed ({e}); retrying in {backoff}s");
+                    sleep_interruptible(Duration::from_secs(backoff));
+                    backoff = (backoff * 2).min(30);
+                }
+            }
+        }
+    }
+
+    fn re_register(&self, failed_agent_id: &str) -> Result<(), String> {
+        let _guard = self.reg_lock.lock().unwrap();
+        let (cur_agent_id, _) = self.identity();
+        if !cur_agent_id.is_empty() && cur_agent_id != failed_agent_id {
+            return Ok(());
+        }
+        if !self.cfg.state_path.as_os_str().is_empty() {
+            let _ = clear_state(&self.cfg.state_path);
+        }
+        eprintln!(
+            "[cslite-agent] device not found on server (40010); re-registering old_agent_id={failed_agent_id}"
+        );
+        self.register_locked(&self.cfg.device_id)
+    }
+
+    fn register_locked(&self, prebound_device_id: &str) -> Result<(), String> {
+        let name = if !self.cfg.name.is_empty() {
+            self.cfg.name.clone()
+        } else if !self.platform.hostname.is_empty() {
+            self.platform.hostname.clone()
+        } else {
+            "cslite-device".to_string()
+        };
+        let req = RegisterRequest {
+            name,
+            platform: self.platform.platform.clone(),
+            arch: self.platform.arch.clone(),
+            os_version: self.platform.os_version.clone(),
+            hostname: self.platform.hostname.clone(),
+            version: self.version.clone(),
+            device_id: prebound_device_id.to_string(),
+        };
+        let resp = self.client.register(&req).map_err(|e| e.to_string())?;
+        if resp.agent_id.is_empty() || resp.device_id.is_empty() {
+            return Err("register response missing agent_id or device_id".into());
+        }
+        self.set_identity(resp.agent_id.clone(), resp.device_id.clone());
+        self.last_metrics_sync_sec.store(0, Ordering::SeqCst);
+        self.apply_server_intervals(resp.heartbeat_interval, resp.poll_interval);
+        if !self.cfg.state_path.as_os_str().is_empty() {
+            if let Err(e) = save_state(
+                &self.cfg.state_path,
+                &AgentState {
+                    agent_id: resp.agent_id.clone(),
+                    device_id: resp.device_id.clone(),
+                    server_url: self.client.base_url().to_string(),
+                },
+            ) {
+                eprintln!("[cslite-agent] failed to save state: {e}");
+            }
+        }
+        eprintln!(
+            "[cslite-agent] registered agent_id={} device_id={} platform={}/{}",
+            resp.agent_id, resp.device_id, self.platform.platform, self.platform.arch
+        );
+        Ok(())
+    }
+
+    pub fn send_heartbeat(&self) -> Result<(), String> {
+        let _guard = self.metrics_lock.lock().unwrap();
+        let (mut agent_id, mut device_id) = self.identity();
+        let m = self.collector.lock().unwrap().collect();
+        let mut req = HeartbeatRequest {
+            agent_id: agent_id.clone(),
+            device_id: device_id.clone(),
+            metrics: Some(m),
+            version: self.version.clone(),
+            os_version: self.platform.os_version.clone(),
+            hostname: self.platform.hostname.clone(),
+            timestamp: now_rfc3339(),
+        };
+        let resp = match self.client.heartbeat(&req) {
+            Ok(r) => r,
+            Err(e) if e.is_device_not_found() => {
+                self.re_register(&agent_id)?;
+                (agent_id, device_id) = self.identity();
+                req.agent_id = agent_id;
+                req.device_id = device_id;
+                self.client.heartbeat(&req).map_err(|e2| e2.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        self.last_metrics_sync_sec
+            .store(unix_epoch_secs(), Ordering::SeqCst);
+        self.apply_server_intervals(resp.next_heartbeat, resp.poll_interval);
+        Ok(())
+    }
+
+    fn poll_with_recovery(&self, limit: usize) -> Result<Vec<CommandTask>, String> {
+        let (hb_sec, _) = self.intervals();
+        let now_sec = unix_epoch_secs();
+        let last_sync = self.last_metrics_sync_sec.load(Ordering::SeqCst);
+        let mut include_metrics = last_sync == 0 || now_sec.saturating_sub(last_sync) >= hb_sec;
+
+        let _mguard = if include_metrics {
+            let g = self.metrics_lock.lock().unwrap();
+            let last = self.last_metrics_sync_sec.load(Ordering::SeqCst);
+            include_metrics = last == 0 || unix_epoch_secs().saturating_sub(last) >= hb_sec;
+            Some(g)
+        } else {
+            None
+        };
+
+        let (mut agent_id, _) = self.identity();
+        let mut req = PollCommandsRequest {
+            agent_id: agent_id.clone(),
+            limit,
+            metrics: if include_metrics {
+                Some(self.collector.lock().unwrap().collect())
+            } else {
+                None
+            },
+            version: if include_metrics {
+                self.version.clone()
+            } else {
+                String::new()
+            },
+            os_version: if include_metrics {
+                self.platform.os_version.clone()
+            } else {
+                String::new()
+            },
+            hostname: if include_metrics {
+                self.platform.hostname.clone()
+            } else {
+                String::new()
+            },
+            timestamp: if include_metrics {
+                now_rfc3339()
+            } else {
+                String::new()
+            },
+        };
+
+        let resp = match self.client.poll_commands_with_status(&req) {
+            Ok(r) => r,
+            Err(e) if e.is_device_not_found() => {
+                self.re_register(&agent_id)?;
+                (agent_id, _) = self.identity();
+                req.agent_id = agent_id;
+                if include_metrics {
+                    req.timestamp = now_rfc3339();
+                }
+                self.client
+                    .poll_commands_with_status(&req)
+                    .map_err(|e2| e2.to_string())?
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+
+        if include_metrics {
+            self.last_metrics_sync_sec
+                .store(unix_epoch_secs(), Ordering::SeqCst);
+        }
+        self.apply_server_intervals(resp.next_heartbeat, resp.poll_interval);
+        Ok(resp.commands)
+    }
+
+    fn execute_and_report(&self, task: CommandTask) {
+        let res = execute_command(
+            &task.content,
+            task.timeout,
+            &task.shell,
+            &task.env_vars,
+            &should_stop,
+        );
+        let (_, device_id) = self.identity();
+        let req = ResultRequest {
+            result_id: task.result_id.clone(),
+            execution_id: task.execution_id.clone(),
+            device_id,
+            status: res.status.clone(),
+            exit_code: res.exit_code,
+            output: res.output,
+            completed_at: now_rfc3339(),
+        };
+        if let Err(e) = self.client.report_result(&req) {
+            eprintln!(
+                "[cslite-agent] report result failed execution_id={}: {e}",
+                task.execution_id
+            );
+        } else {
+            eprintln!(
+                "[cslite-agent] reported result execution_id={} status={} exit_code={}",
+                task.execution_id, res.status, res.exit_code
+            );
+        }
+    }
+
+    pub fn run_once(self: &Arc<Self>) -> Result<(), String> {
+        self.ensure_registered()?;
+        self.send_heartbeat()?;
+        let tasks = self.poll_with_recovery(MAX_WORKERS)?;
+        let mut handles = Vec::new();
+        let mut seen = HashSet::new();
+        for task in tasks {
+            let key = if !task.result_id.is_empty() {
+                task.result_id.clone()
+            } else {
+                task.execution_id.clone()
+            };
+            if !key.is_empty() && !seen.insert(key.clone()) {
+                continue;
+            }
+            if !self.mark_in_flight(&key) {
+                continue;
+            }
+            let rt = Arc::clone(self);
+            handles.push(thread::spawn(move || {
+                rt.execute_and_report(task);
+                rt.clear_in_flight(&key);
+            }));
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        Ok(())
+    }
+
+    pub fn run(self: &Arc<Self>) -> Result<(), String> {
+        self.ensure_registered_with_retry()?;
+        if let Err(e) = self.send_heartbeat() {
+            eprintln!("[cslite-agent] initial heartbeat failed: {e}");
+        }
+
+        let (tx, rx) = mpsc::sync_channel::<CommandTask>(MAX_WORKERS);
+        let shared_rx = Arc::new(Mutex::new(rx));
+        let mut workers = Vec::with_capacity(MAX_WORKERS);
+        for _ in 0..MAX_WORKERS {
+            let rt = Arc::clone(self);
+            let rx_c = Arc::clone(&shared_rx);
+            workers.push(thread::spawn(move || loop {
+                if should_stop() {
+                    break;
+                }
+                let task = {
+                    let guard = rx_c.lock().unwrap();
+                    guard.recv_timeout(Duration::from_millis(250))
+                };
+                match task {
+                    Ok(t) => {
+                        let key = if !t.result_id.is_empty() {
+                            t.result_id.clone()
+                        } else {
+                            t.execution_id.clone()
+                        };
+                        rt.execute_and_report(t);
+                        rt.clear_in_flight(&key);
+                        rt.trigger_fast_poll();
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }));
+        }
+
+        // Fallback heartbeat watchdog thread
+        let rt_hb = Arc::clone(self);
+        let hb_handle = thread::spawn(move || {
+            while !should_stop() {
+                let (hb_sec, poll_sec) = rt_hb.intervals();
+                let threshold = if poll_sec > 0 && poll_sec <= hb_sec {
+                    hb_sec + poll_sec + (poll_sec / 2).clamp(1, 2)
+                } else {
+                    hb_sec
+                };
+                let last = rt_hb.last_metrics_sync_sec.load(Ordering::SeqCst);
+                let elapsed = unix_epoch_secs().saturating_sub(last);
+                if last == 0 || elapsed >= threshold {
+                    if let Err(e) = rt_hb.send_heartbeat() {
+                        if !should_stop() {
+                            eprintln!("[cslite-agent] heartbeat failed: {e}");
+                        }
+                    }
+                    sleep_interruptible(Duration::from_secs(1));
+                } else {
+                    let wait = (threshold - elapsed).min(5);
+                    sleep_interruptible(Duration::from_secs(wait));
+                }
+            }
+        });
+
+        while !should_stop() {
+            let delay = self.next_poll_delay();
+            sleep_interruptible(delay);
+            if should_stop() {
+                break;
+            }
+            let slots = self.available_slots();
+            if slots == 0 {
+                continue;
+            }
+            match self.poll_with_recovery(slots) {
+                Ok(tasks) => {
+                    let mut seen = HashSet::new();
+                    for task in tasks {
+                        let key = if !task.result_id.is_empty() {
+                            task.result_id.clone()
+                        } else {
+                            task.execution_id.clone()
+                        };
+                        if !key.is_empty() && !seen.insert(key.clone()) {
+                            continue;
+                        }
+                        if !self.mark_in_flight(&key) {
+                            continue;
+                        }
+                        if tx.try_send(task).is_err() {
+                            self.clear_in_flight(&key);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if !should_stop() {
+                        eprintln!("[cslite-agent] poll commands failed: {e}");
+                    }
+                }
+            }
+        }
+
+        drop(tx);
+        let _ = hb_handle.join();
+        for w in workers {
+            let _ = w.join();
+        }
+        Ok(())
+    }
+}
+
+fn sleep_interruptible(dur: Duration) {
+    let start = Instant::now();
+    while !should_stop() && start.elapsed() < dur {
+        let remain = dur.saturating_sub(start.elapsed());
+        thread::sleep(remain.min(Duration::from_millis(200)));
+    }
+}

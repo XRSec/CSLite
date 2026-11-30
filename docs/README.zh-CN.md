@@ -84,11 +84,11 @@ make dev                # 启动本地 Node 开发服务
 make dev-worker         # 本地启动 Cloudflare Workers (wrangler dev)
 make deploy-worker      # 构建前端并部署至 Cloudflare Workers
 make build-scf          # 构建腾讯云 SCF 部署包 -> deploy/scf/dist/cslite-scf.zip
-make build-agent        # 编译当前平台 cslite-agent 二进制
-make build-agent-all    # 交叉编译全平台 cslite-agent 二进制 -> dist/agent/
+make build-agent        # 编译当前平台 Rust cslite-daemon + cslite-agent 二进制
+make build-agent-all    # 交叉编译 Linux musl (amd64/arm64/armv7) Rust 二进制 -> dist/agent/
 make build-openwrt-ipk  # 构建 OpenWrt .ipk 安装包 -> dist/openwrt/
 make docker-build       # 构建多阶段 Node 22 Alpine Docker 镜像
-make test               # 全链路验证（build-web + typecheck + vitest + go vet + go test -race）
+make test               # 全链路验证（build-web + typecheck + vitest + cargo test）
 ```
 
 ### 4. 快速接入与升级探针
@@ -96,7 +96,7 @@ make test               # 全链路验证（build-web + typecheck + vitest + go 
 在 Web 控制台点击 **绑定主机** 生成设备专属绑定密钥（`ak_dev_...`）及安装命令：
 
 ```bash
-# Linux / OpenWrt / macOS（自动匹配 Go 二进制或 BusyBox 极简脚本版）
+# Linux / OpenWrt / macOS（自动匹配 Rust daemon+agent 二进制或 BusyBox 极简脚本版）
 curl -fsSL https://your-cslite-host/i | sh -s -- <api_key> [device_id] [name]
 
 # 在控制台直接点击“升级探针”，或在终端执行平滑升级脚本

@@ -1,6 +1,6 @@
 import type { DeviceDTO, DeviceHealthSummaryDTO, GroupDTO, PlatformType } from '../../../shared/types';
 import { api, ApiError } from '../api';
-import type { PollSlotState } from '../components/badges';
+import { bindAdaptiveDotStrips, type PollSlotState } from '../components/badges';
 import { openUpgradeDevicesModal, showDeviceIpsModal } from '../components/device-modals';
 import { buildDeviceRowContext, renderDeviceRowHtml, renderExpandedDeviceRow, type OptCol } from '../components/device-row';
 import { paramsFromCreateResponse, showInstallModal } from '../components/install-modal';
@@ -127,7 +127,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
                 return s;
               })
               .catch(() => null),
-        api.getHealthHistory({ range: '1h', tz: getActiveTimeZone() || undefined }).catch(() => null),
+        api.getHealthHistory({ range: '1h', tz: getActiveTimeZone() || undefined, dense: 1 }).catch(() => null),
       ]);
       if (ctx.isStale()) return;
       devices = fleet.devices;
@@ -261,6 +261,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
       }</div>`;
 
     bindEvents(filtered);
+    bindAdaptiveDotStrips(ctx.root);
   };
 
   const bindExpRowEvents = (scope: ParentNode) => {

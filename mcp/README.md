@@ -1,6 +1,6 @@
 # CSLite MCP Server (`cslite-mcp`)
 
-Zero-dependency stdio MCP (Model Context Protocol) server that lets local AI assistants control remote nodes (Colab containers, VPS, OpenWrt routers, macOS/Windows hosts) through a CSLite control plane using an API key.
+Control remote nodes (Colab containers, VPS, OpenWrt routers, macOS/Windows hosts) through a CSLite control plane using an unbound management API key.
 
 ## 1. Prerequisites
 
@@ -8,32 +8,63 @@ Zero-dependency stdio MCP (Model Context Protocol) server that lets local AI ass
    - Sign in to your CSLite web UI -> **Settings -> API Keys** (or `POST /api/auth/key`).
    - Create a key **without binding it to a specific device** (`device_id: null`).
    - Note: Device-scoped keys (`ak_...` bound to a device) are restricted to agent polling/reporting and will return `403` on management APIs.
-2. **Build the standalone MCP bundle**:
-   ```bash
-   npm run build:mcp
-   ```
-   This outputs `mcp/dist/cslite-mcp.mjs`.
 
-## 2. Client Configuration
+## 2. Option A: Remote HTTP MCP (Recommended, Zero Local Build)
 
-Add `cslite` to your MCP client configuration (Claude Desktop, Cursor, Antigravity, Claude Code, etc.):
+CSLite servers expose a stateless Streamable HTTP MCP endpoint and well-known discovery metadata directly:
+
+- Discovery card: `GET https://your-cslite-domain/.well-known/mcp.json` (also `/.well-known/mcp`)
+- MCP endpoint: `POST https://your-cslite-domain/mcp`
+
+Configure your MCP client with the remote URL and `Authorization: Bearer <CSLITE_API_KEY>` (or `X-API-Key: <CSLITE_API_KEY>`), e.g.:
 
 ```json
 {
   "mcpServers": {
     "cslite": {
-      "command": "node",
-      "args": ["/abs/path/to/Cslite/mcp/dist/cslite-mcp.mjs"],
-      "env": {
-        "CSLITE_URL": "https://your-cslite-domain",
-        "CSLITE_API_KEY": "ak_live_your_unbound_management_key"
+      "url": "https://your-cslite-domain/mcp",
+      "headers": {
+        "Authorization": "Bearer ak_live_your_unbound_management_key"
       }
     }
   }
 }
 ```
 
-## 3. Exposed MCP Tools
+Or with Codex CLI:
+
+```sh
+export CSLITE_API_KEY="ak_live_your_unbound_management_key"
+codex mcp add cslite --url https://your-cslite-domain/mcp --bearer-token-env-var CSLITE_API_KEY
+```
+
+## 3. Option B: Local Stdio MCP (`cslite-mcp.mjs`)
+
+For clients that only support local stdio MCP servers:
+
+1. Build the standalone bundle:
+   ```sh
+   npm run build:mcp
+   ```
+   This outputs `mcp/dist/cslite-mcp.mjs`.
+2. Credentials are read from env vars (`CSLITE_URL`, `CSLITE_API_KEY`) or automatically from `~/.config/cslite/remote.env` (`chmod 600`):
+   ```dotenv
+   CSLITE_URL=https://your-cslite-domain
+   CSLITE_API_KEY=ak_live_your_unbound_management_key
+   ```
+3. Client configuration:
+   ```json
+   {
+     "mcpServers": {
+       "cslite": {
+         "command": "node",
+         "args": ["/abs/path/to/Cslite/mcp/dist/cslite-mcp.mjs"]
+       }
+     }
+   }
+   ```
+
+## 4. Exposed MCP Tools
 
 | Tool | Description |
 | :--- | :--- |
@@ -43,13 +74,3 @@ Add `cslite` to your MCP client configuration (Claude Desktop, Cursor, Antigravi
 | `cslite_get_command` | Fetch command status, execution history, exit codes, and full output |
 | `cslite_cancel_command` | Cancel, pause, or resume a command |
 | `cslite_list_logs` | Query `command`, `device`, or `user` audit logs |
-
-## 4. Colab / Container Onboarding
-
-In a Google Colab cell (or any Linux container without `systemd`):
-
-```sh
-!curl -fsSL https://your-cslite-domain/i | sh -s -- "<DEVICE_API_KEY>" "<DEVICE_ID>" "colab-gpu"
-```
-
-Starting with `v1.2.1`, `install.sh` and `cslite-agent` detect containers lacking `/run/systemd/system` even when `systemctl` exists and automatically fall back to `nohup` background execution.

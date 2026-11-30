@@ -628,9 +628,16 @@ describe('web/src/utils', () => {
       { fleet: true, leftAxis: '08:00', centerAxis: '近 24 小时 <script>', rightAxis: '当前', label: '集群健康' },
     );
     expect(tl).toContain('class="up-wrap"');
+    expect(tl).toContain('data-fit-dot="10"');
+    expect(tl).toContain('data-up-left-axis');
+    expect(tl).toContain('data-up-lbl="08:00"');
     expect(tl).toContain('data-up-tip="08:00 · 正常 · 可用率 100.0% · 2/2 在线 · 10/10 心跳"');
     expect(tl).toContain('data-up-tip="09:00 · 波动 · 可用率 50.0% · 1/2 在线 · 5/10 心跳"');
     expect(tl).toContain('&lt;script&gt;');
+
+    const css = fs.readFileSync(path.join(rootDir, 'web/src/styles.css'), 'utf8');
+    expect(css).toContain('.up-lg .up-dot{flex:0 0 10px;width:10px;min-width:10px;max-width:10px;height:10px;border-radius:999px}');
+    expect(css).toContain('.tbl .up-dot{flex:0 0 8px;width:8px;min-width:8px;max-width:8px;height:8px;border-radius:999px}');
   });
 });
 

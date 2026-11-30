@@ -755,4 +755,64 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
     );
     expect(logs).toHaveLength(1);
   });
+
+  it('supports ?dense=1 granular health buckets across 1h/24h/7d/30d without false reds on 300s heartbeats', async () => {
+    const { app, driver } = await setupTestApp({ CSLITE_HEARTBEAT_INTERVAL: '300' });
+    const login = await reqJson<{ session_token: string }>(app, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin' }),
+    });
+    const token = login.body.data.session_token;
+
+    const dev = await reqJson<{ id: string }>(app, '/api/devices', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'dense-node', platform: 'linux' }),
+    });
+    const devId = dev.body.data.id;
+    const nowMs = Date.now();
+    await driver.run("UPDATE devices SET created_at = ?, last_seen = ?, status = 'online' WHERE id = ?", [
+      new Date(nowMs - 2 * 3600_000).toISOString(),
+      new Date(nowMs - 10_000).toISOString(),
+      devId,
+    ]);
+    for (let m = 0; m <= 60; m += 5) {
+      await driver.run(
+        'INSERT INTO device_logs (id, device_id, type, timestamp, message, metadata_json) VALUES (?, ?, ?, ?, ?, NULL)',
+        [
+          `dlog_dense_${m}`,
+          devId,
+          'heartbeat',
+          new Date(nowMs - m * 60_000).toISOString(),
+          'ok',
+        ],
+      );
+    }
+
+    const d1h = await reqJson<{ bucket_seconds: number; buckets: Array<{ status: string }> }>(
+      app,
+      '/api/devices/health-history?range=1h&dense=1&tz=UTC',
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(d1h.res.status).toBe(200);
+    expect(d1h.body.data.bucket_seconds).toBe(30);
+    expect(d1h.body.data.buckets).toHaveLength(120);
+    expect(d1h.body.data.buckets.every((b) => b.status === 'ok')).toBe(true);
+
+    const [d24h, d7d, d30d] = await Promise.all([
+      reqJson<{ buckets: unknown[] }>(app, '/api/devices/health-history?range=24h&dense=1&tz=UTC', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      reqJson<{ buckets: unknown[] }>(app, '/api/devices/health-history?range=7d&dense=1&tz=UTC', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      reqJson<{ buckets: unknown[] }>(app, '/api/devices/health-history?range=30d&dense=1&tz=UTC', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    ]);
+    expect(d24h.body.data.buckets).toHaveLength(96);
+    expect(d7d.body.data.buckets).toHaveLength(168);
+    expect(d30d.body.data.buckets).toHaveLength(120);
+  });
 });

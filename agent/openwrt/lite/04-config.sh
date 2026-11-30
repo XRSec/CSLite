@@ -134,7 +134,7 @@ load_config() {
 }
 
 save_config() {
-	mkdir -p "$(dirname "$CONFIG_FILE")"
+	mkdir -p "$(path_dir "$CONFIG_FILE")"
 	tmp_cfg="${CONFIG_FILE}.tmp.$$"
 	case "$POLL_INTERVAL" in
 		''|0*|*[!0-9]*) POLL_INTERVAL=5 ;;
@@ -163,7 +163,7 @@ EOF
 }
 
 save_state() {
-	mkdir -p "$(dirname "$STATE_FILE")"
+	mkdir -p "$(path_dir "$STATE_FILE")"
 	tmp_st="${STATE_FILE}.tmp.$$"
 	cat > "$tmp_st" <<EOF
 {

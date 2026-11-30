@@ -37,6 +37,9 @@ export const SQLITE_DDL_STATEMENTS: readonly string[] = [
   'CREATE TABLE IF NOT EXISTS system_settings (key_name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS device_groups (device_id TEXT NOT NULL, group_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (device_id, group_id))',
   'CREATE INDEX IF NOT EXISTS idx_device_groups_group_id ON device_groups (group_id)',
+  'CREATE TABLE IF NOT EXISTS auth_codes (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, user_id INTEGER NOT NULL, totp_secret TEXT NOT NULL, api_key_secret TEXT NOT NULL, remaining_uses INTEGER NOT NULL DEFAULT 5, max_uses INTEGER NOT NULL DEFAULT 5, failed_attempts INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL, created_at TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS idx_auth_codes_device_id ON auth_codes (device_id)',
+  'CREATE INDEX IF NOT EXISTS idx_auth_codes_expires_at ON auth_codes (expires_at)',
 ];
 
 export const MYSQL_DDL_STATEMENTS: readonly string[] = [
@@ -54,4 +57,5 @@ export const MYSQL_DDL_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS audit_logs (id VARCHAR(64) PRIMARY KEY, user_id INT NOT NULL, username VARCHAR(191) NOT NULL DEFAULT '', action VARCHAR(128) NOT NULL, target_id VARCHAR(128) NOT NULL DEFAULT '', ip VARCHAR(64) NOT NULL DEFAULT '', detail TEXT, timestamp VARCHAR(32) NOT NULL, INDEX idx_audit_logs_user_ts (user_id, timestamp), INDEX idx_audit_logs_ts (timestamp)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
   'CREATE TABLE IF NOT EXISTS system_settings (key_name VARCHAR(64) PRIMARY KEY, value VARCHAR(255) NOT NULL, updated_at VARCHAR(32) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
   'CREATE TABLE IF NOT EXISTS device_groups (device_id VARCHAR(64) NOT NULL, group_id VARCHAR(64) NOT NULL, created_at VARCHAR(32) NOT NULL, PRIMARY KEY (device_id, group_id), INDEX idx_device_groups_group_id (group_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
+  'CREATE TABLE IF NOT EXISTS auth_codes (id VARCHAR(64) PRIMARY KEY, device_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, totp_secret VARCHAR(128) NOT NULL, api_key_secret VARCHAR(512) NOT NULL, remaining_uses INT NOT NULL DEFAULT 5, max_uses INT NOT NULL DEFAULT 5, failed_attempts INT NOT NULL DEFAULT 0, expires_at VARCHAR(32) NOT NULL, created_at VARCHAR(32) NOT NULL, INDEX idx_auth_codes_device_id (device_id), INDEX idx_auth_codes_expires_at (expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
 ];

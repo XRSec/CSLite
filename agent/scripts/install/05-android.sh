@@ -71,7 +71,7 @@ install_android() {
 	fi
 
 	if [ -n "$boot_hook" ]; then
-		mkdir -p "$(dirname "$boot_hook")"
+		mkdir -p "$(path_dir "$boot_hook")"
 		if [ "$android_env" = "termux" ]; then
 			cat > "$boot_hook" <<EOF
 #!${sh_bin}

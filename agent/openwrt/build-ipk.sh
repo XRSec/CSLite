@@ -97,30 +97,31 @@ else
 	if [ -n "$BIN_PATH" ]; then
 		[ -f "$BIN_PATH" ] || { echo "Binary not found: $BIN_PATH" >&2; exit 1; }
 		cp "$BIN_PATH" "$DATA_DIR/usr/bin/cslite-agent"
+		DAEMON_SIBLING="$(dirname "$BIN_PATH")/cslite-daemon"
+		if [ -f "$DAEMON_SIBLING" ]; then
+			cp "$DAEMON_SIBLING" "$DATA_DIR/usr/bin/cslite-daemon"
+			chmod 0755 "$DATA_DIR/usr/bin/cslite-daemon"
+		fi
 	else
-		GO_OS="linux"
-		GO_ARCH="amd64"
-		GO_ARM=""
-		GO_MIPS=""
+		RUST_TARGET="x86_64-unknown-linux-musl"
 		case "$PKG_ARCH" in
-			x86_64|amd64) GO_ARCH="amd64" ;;
-			aarch64*|arm64) GO_ARCH="arm64" ;;
-			arm*|armv7*) GO_ARCH="arm"; GO_ARM="7" ;;
-			mipsel*|mipsle) GO_ARCH="mipsle"; GO_MIPS="softfloat" ;;
-			mips*) GO_ARCH="mips"; GO_MIPS="softfloat" ;;
-			*) echo "Cannot infer GOARCH from '$PKG_ARCH'; pass --bin <path>" >&2; exit 1 ;;
+			x86_64|amd64) RUST_TARGET="x86_64-unknown-linux-musl" ;;
+			aarch64*|arm64) RUST_TARGET="aarch64-unknown-linux-musl" ;;
+			arm*|armv7*) RUST_TARGET="armv7-unknown-linux-musleabihf" ;;
+			*) echo "Cannot infer Rust target from '$PKG_ARCH'; pass --bin <path>" >&2; exit 1 ;;
 		esac
+		ROOT_DIR="$(CDPATH= cd -- "$AGENT_DIR/.." && pwd)"
 		(
-			cd "$AGENT_DIR"
-			export CGO_ENABLED=0 GOOS="$GO_OS" GOARCH="$GO_ARCH"
-			[ -n "$GO_ARM" ] && export GOARM="$GO_ARM"
-			[ -n "$GO_MIPS" ] && export GOMIPS="$GO_MIPS"
-			go build -trimpath -ldflags="-s -w -X main.Version=v${VERSION}" -o "$DATA_DIR/usr/bin/cslite-agent" .
+			cd "$ROOT_DIR/agent-rs"
+			cargo build --release --target "$RUST_TARGET"
+			cp "target/$RUST_TARGET/release/cslite-agent" "$DATA_DIR/usr/bin/cslite-agent"
+			cp "target/$RUST_TARGET/release/cslite-daemon" "$DATA_DIR/usr/bin/cslite-daemon"
+			chmod 0755 "$DATA_DIR/usr/bin/cslite-daemon"
 		)
 	fi
 	chmod 0755 "$DATA_DIR/usr/bin/cslite-agent"
 	DEPENDS="+ca-bundle"
-	DESC="Cslite cross-platform command execution agent (Go static binary)"
+	DESC="Cslite cross-platform command execution agent (Rust static binary)"
 fi
 
 INSTALLED_SIZE="$(du -sk "$DATA_DIR" | awk '{print $1}')"

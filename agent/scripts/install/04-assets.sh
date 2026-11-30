@@ -29,7 +29,7 @@ pick_tmp_dir() {
 read_magic_hex() {
 	f="$1"
 	if command -v od >/dev/null 2>&1; then
-		hex="$(dd if="$f" bs=1 count=4 2>/dev/null | od -A n -t x1 2>/dev/null | tr -d ' \t\r\n' || true)"
+		hex="$(dd if="$f" bs=1 count=4 2>/dev/null | od -A n -t x1 2>/dev/null | LC_ALL=C tr -d ' \t\r\n' || true)"
 		if [ -n "$hex" ]; then
 			printf '%s' "$hex"
 			return 0
@@ -49,7 +49,7 @@ verify_binary_magic() {
 	f="$1"
 	os_kind="$2"
 	[ -s "$f" ] || return 1
-	sz="$(wc -c < "$f" 2>/dev/null | tr -d ' ' || echo 0)"
+	sz="$(wc -c < "$f" 2>/dev/null | LC_ALL=C tr -d ' \t\r\n' || echo 0)"
 	case "$sz" in
 		''|*[!0-9]*) sz=0 ;;
 	esac
@@ -71,7 +71,7 @@ verify_binary_magic() {
 	fi
 
 	# Fallback sanity check when neither od nor hexdump exists.
-	head_txt="$(dd if="$f" bs=1 count=32 2>/dev/null | tr -d '\0' || true)"
+	head_txt="$(dd if="$f" bs=1 count=32 2>/dev/null | LC_ALL=C tr -d '\0' || true)"
 	case "$head_txt" in
 		""|'<'*|'#'*|'{'*) return 1 ;;
 	esac
@@ -81,7 +81,7 @@ verify_binary_magic() {
 verify_shell_script() {
 	f="$1"
 	[ -s "$f" ] || return 1
-	first_line="$(sed -n '1p' "$f" 2>/dev/null | tr -d '\r' || true)"
+	first_line="$(sed -n '1p' "$f" 2>/dev/null | LC_ALL=C tr -d '\r' || true)"
 	case "$first_line" in
 		"#!"*) return 0 ;;
 		*) return 1 ;;
@@ -103,7 +103,7 @@ write_config_json() {
 	h_int="${HEARTBEAT_INTERVAL:-60}"
 	case "$p_int" in ''|*[!0-9]*|0) p_int=5 ;; esac
 	case "$h_int" in ''|*[!0-9]*|0) h_int=60 ;; esac
-	mkdir -p "$(dirname "$cfg_file")"
+	mkdir -p "$(path_dir "$cfg_file")"
 	tmp_cfg="${cfg_file}.tmp.$$"
 	cat > "$tmp_cfg" <<EOF
 {
@@ -156,7 +156,7 @@ resolve_shell_bin() {
 
 LOCAL_DIR=""
 if [ -n "${0:-}" ] && [ -f "$0" ]; then
-	LOCAL_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd || true)"
+	LOCAL_DIR="$(CDPATH= cd -- "$(path_dir "$0")/.." 2>/dev/null && pwd || true)"
 fi
 
 fetch_lite_script() {

@@ -23,11 +23,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: agent/go.mod
-          cache-dependency-path: agent/go.sum
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,armv7-unknown-linux-musleabihf
+
+      - name: Install Zig and cargo-zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@cargo-zigbuild
 
       - name: Resolve release version
         shell: bash
@@ -47,35 +54,28 @@ jobs:
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "IPK_VERSION=${IPK_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Run agent tests
-        working-directory: agent
+      - name: Run Rust agent tests
+        working-directory: agent-rs
         run: |
-          go vet ./...
-          go test -race -count=1 ./...
+          cargo test
+          cargo test --no-default-features
 
-      - name: Build Go agent binaries
+      - name: Build Rust daemon and agent binaries
         shell: bash
         run: |
           mkdir -p dist/release
-          LDFLAGS="-s -w -X main.Version=${VERSION}"
-          cd agent
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-linux-amd64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-linux-arm64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-linux-armv7 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=softfloat go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-linux-mips .
-          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-linux-mipsle .
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-darwin-amd64 .
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-darwin-arm64 .
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-windows-amd64.exe .
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags nethttpomithttp2 -trimpath -ldflags="$LDFLAGS" -o ../dist/release/cslite-agent-windows-arm64.exe .
-
-      - name: Compress Linux binaries with UPX
-        shell: bash
-        run: |
-          sudo apt-get update && sudo apt-get install -y upx-ucl
-          for f in dist/release/cslite-agent-linux-*; do
-            [ -f "$f" ] || continue
-            upx --best --lzma "$f" || upx -9 "$f" || true
+          cd agent-rs
+          for pair in \
+            "x86_64-unknown-linux-musl:amd64" \
+            "aarch64-unknown-linux-musl:arm64" \
+            "armv7-unknown-linux-musleabihf:armv7"; do
+            target="${pair%%:*}"
+            arch="${pair#*:}"
+            cargo zigbuild --release --target "$target"
+            cp "target/${target}/release/cslite-agent" "../dist/release/cslite-agent-linux-${arch}"
+            cp "target/${target}/release/cslite-daemon" "../dist/release/cslite-daemon-linux-${arch}"
+            cargo zigbuild --release --no-default-features --target "$target"
+            cp "target/${target}/release/cslite-agent" "../dist/release/cslite-agent-linux-${arch}-notls"
           done
 
       - name: Build OpenWrt lite package and checksums
@@ -83,7 +83,7 @@ jobs:
         run: |
           cat agent/openwrt/lite/[0-9]*.sh > agent/openwrt/cslite-agent-lite.sh
           sh agent/openwrt/build-ipk.sh --lite --version "${IPK_VERSION}" --out "dist/release/cslite-agent-lite_${IPK_VERSION}_all.ipk"
-          (cd dist/release && sha256sum cslite-agent-* > SHA256SUMS.txt)
+          (cd dist/release && sha256sum cslite-* > SHA256SUMS.txt)
           ls -lh dist/release
 
       - name: Publish GitHub Release

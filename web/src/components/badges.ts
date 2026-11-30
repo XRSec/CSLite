@@ -106,20 +106,27 @@ const SLOT_LABELS: Record<PollSlotState, string> = {
 /** Render Uptime-style N-capsule polling status strip with relative window tooltips. */
 export function uptimeDotsHtml(
   slots: PollSlotState[],
-  opts?: { lg?: boolean; label?: string; windowSec?: number; labels?: string[] },
+  opts?: { lg?: boolean; label?: string; windowSec?: number; labels?: string[]; adaptive?: boolean },
 ): string {
   const winSec = Math.max(5, Number(opts?.windowSec) || 60);
   const n = slots.length;
+  const lg = Boolean(opts?.lg);
+  const adaptive = opts?.adaptive !== false;
+  const defCap = lg ? 48 : 24;
   const dots = slots
     .map((s, idx) => {
       const ago = n - 1 - idx;
       const sec = ago * winSec;
       const customLbl = opts?.labels?.[idx];
       const when = customLbl || (ago === 0 ? '最近轮询窗口' : sec >= 60 ? `约 ${Math.round(sec / 60)} 分钟前` : `约 ${sec} 秒前`);
-      return `<i class="up-dot up-${s}" title="${esc(`${when} · ${SLOT_LABELS[s]}`)}"></i>`;
+      const hiddenCls = adaptive && idx < n - defCap ? ' hidden' : '';
+      return `<i class="up-dot up-${s}${hiddenCls}" title="${esc(`${when} · ${SLOT_LABELS[s]}`)}"></i>`;
     })
     .join('');
-  return `<div class="up-strip${opts?.lg ? ' up-lg' : ''}" role="img" aria-label="${esc(opts?.label ?? '轮询健康状态')}">${dots}</div>`;
+  const fitAttrs = adaptive
+    ? ` data-fit-dot="${lg ? 10 : 8}" data-fit-gap="${lg ? 5 : 4}" data-fit-min="${lg ? 12 : 8}" data-fit-def="${defCap}"`
+    : '';
+  return `<div class="up-strip${lg ? ' up-lg' : ''}"${fitAttrs} role="img" aria-label="${esc(opts?.label ?? '轮询健康状态')}">${dots}</div>`;
 }
 
 const BUCKET_LABELS: Record<HealthBucketStatus, string> = {
@@ -140,16 +147,72 @@ export function healthTimelineHtml(
     label?: string;
   },
 ): string {
+  const n = buckets.length;
+  const defCap = 48;
+  const firstVisible = buckets[Math.max(0, n - defCap)]?.label ?? opts.leftAxis;
   const dots = buckets
-    .map((b) => {
+    .map((b, idx) => {
       const pctTxt = b.uptime_pct === null ? '无样本' : `可用率 ${b.uptime_pct.toFixed(1)}%`;
       const fleetTxt = opts.fleet && b.total_devices > 0 ? ` · ${b.online_devices}/${b.total_devices} 在线` : '';
       const hbTxt = b.expected > 0 ? ` · ${b.samples}/${b.expected} 心跳` : '';
       const tip = `${b.label} · ${BUCKET_LABELS[b.status]} · ${pctTxt}${fleetTxt}${hbTxt}`;
-      return `<i class="up-dot up-${b.status}" tabindex="0" data-up-tip="${esc(tip)}" title="${esc(tip)}"></i>`;
+      const hiddenCls = idx < n - defCap ? ' hidden' : '';
+      return `<i class="up-dot up-${b.status}${hiddenCls}" tabindex="0" data-up-lbl="${esc(b.label)}" data-up-tip="${esc(tip)}" title="${esc(tip)}"></i>`;
     })
     .join('');
-  return `<div class="up-wrap"><div class="up-strip up-lg" role="img" aria-label="${esc(opts.label ?? '健康状态时间轴')}">${dots}</div><div class="chart-tip up-tip hidden"></div><div class="rb t2xs mut mt-1"><span>${esc(opts.leftAxis)}</span><span>${esc(opts.centerAxis)}</span><span>${esc(opts.rightAxis)}</span></div></div>`;
+  return `<div class="up-wrap"><div class="up-strip up-lg" data-fit-dot="10" data-fit-gap="5" data-fit-min="12" data-fit-def="${defCap}" role="img" aria-label="${esc(opts.label ?? '健康状态时间轴')}">${dots}</div><div class="chart-tip up-tip hidden"></div><div class="rb t2xs mut mt-1"><span data-up-left-axis>${esc(firstVisible)}</span><span>${esc(opts.centerAxis)}</span><span>${esc(opts.rightAxis)}</span></div></div>`;
+}
+
+const dotStripObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
+/** Fit visible dots in each `[data-fit-dot]` strip to its allowed container width. */
+export function fitAdaptiveDotStrips(root: ParentNode): void {
+  root.querySelectorAll<HTMLElement>('.up-strip[data-fit-dot]').forEach((strip) => {
+    const dotW = Number(strip.dataset.fitDot) || 6;
+    const gap = Number(strip.dataset.fitGap) || 2;
+    const minDots = Number(strip.dataset.fitMin) || 8;
+    const defCap = Number(strip.dataset.fitDef) || 24;
+    const availW = strip.clientWidth || strip.parentElement?.clientWidth || 0;
+    const cap = availW > 0 ? Math.max(minDots, Math.floor((availW + gap) / (dotW + gap))) : defCap;
+    const kids = strip.children;
+    const total = kids.length;
+    const hideBefore = Math.max(0, total - cap);
+    for (let i = 0; i < total; i++) {
+      const el = kids[i] as HTMLElement;
+      if (i < hideBefore) el.classList.add('hidden');
+      else el.classList.remove('hidden');
+    }
+    const leftAxis = strip.closest('.up-wrap')?.querySelector<HTMLElement>('[data-up-left-axis]');
+    if (leftAxis && total > 0) {
+      const firstLbl = (kids[hideBefore] as HTMLElement | undefined)?.getAttribute('data-up-lbl');
+      if (firstLbl) leftAxis.textContent = firstLbl;
+    }
+  });
+}
+
+/** Keep `.up-strip[data-fit-dot]` dot counts fitted on initial paint and container resize. */
+export function bindAdaptiveDotStrips(root: HTMLElement): void {
+  fitAdaptiveDotStrips(root);
+  dotStripObservers.get(root)?.disconnect();
+  if (typeof ResizeObserver === 'undefined') return;
+  let rafId = 0;
+  const ro = new ResizeObserver(() => {
+    if (!root.isConnected) {
+      ro.disconnect();
+      dotStripObservers.delete(root);
+      return;
+    }
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (root.isConnected) fitAdaptiveDotStrips(root);
+    });
+  });
+  ro.observe(root);
+  dotStripObservers.set(root, ro);
+  requestAnimationFrame(() => {
+    if (root.isConnected) fitAdaptiveDotStrips(root);
+  });
 }
 
 /** Bind hover/focus/tap tooltip positioning on `.up-wrap` health timeline strips. */

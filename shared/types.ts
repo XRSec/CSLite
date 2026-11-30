@@ -179,6 +179,29 @@ export interface DeviceDeployKeyResponse {
   install_commands: Record<string, string>;
 }
 
+export interface DeviceAuthCodeResponse {
+  enabled: boolean;
+  code?: string;
+  totp_secret?: string;
+  step_seconds: number;
+  valid_for_seconds?: number;
+  max_uses: number;
+  remaining_uses: number;
+  expires_at?: string;
+  curl_command?: string;
+}
+
+export interface RedeemAuthCodeResponse {
+  device_id: string;
+  device_name: string;
+  api_key: string;
+  install_command: string;
+  install_commands: Record<string, string>;
+  remaining_uses: number;
+  max_uses: number;
+  expires_at: string;
+}
+
 export interface UpgradeDeviceRequest {
   version?: string;
   bin_url?: string;

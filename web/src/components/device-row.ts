@@ -97,7 +97,7 @@ export function renderDeviceRowHtml(
   const meta = platformMeta(d.platform);
   const subOs = [d.os_version || meta.label, d.arch].filter(Boolean).join(' · ');
   const health = derivePollHealth(d, nowMs, sched);
-  const slots = histSummary ? histSummary.slots : derivePollHealthSlots(d, 60, nowMs, pollWinSec, hbWinSec);
+  const slots = histSummary ? histSummary.slots : derivePollHealthSlots(d, 90, nowMs, pollWinSec, hbWinSec);
   const activeSlots = slots.filter((s) => s !== 'empty');
   const availTxt = histSummary
     ? histSummary.uptime_pct !== null
@@ -106,10 +106,10 @@ export function renderDeviceRowHtml(
     : activeSlots.length
       ? `${Math.round((activeSlots.filter((s) => s === 'ok').length / activeSlots.length) * 100)}%`
       : '--';
-  const windowLbl = histSummary ? '近 1h' : `近 ${formatCadence(60 * pollWinSec)}`;
+  const windowLbl = histSummary ? '近 1h' : `近 ${formatCadence(slots.length * pollWinSec)}`;
   const dots = uptimeDotsHtml(slots, {
     label: `${health.label}${cadenceHint ? ` · 调度 ${cadenceHint}` : ''} (${formatRelativeZh(d.last_seen)})`,
-    windowSec: histSummary ? 300 : pollWinSec,
+    windowSec: histSummary ? 30 : pollWinSec,
     labels: histSummary ? histLabels : undefined,
   });
   const sDot = d.status === 'online' ? 'dot-ok dot-pulse' : d.status === 'busy' ? 'dot-warn dot-pulse' : 'dot-err';

@@ -34,6 +34,7 @@ web/out/
 # Coverage
 coverage/
 *.lcov
+.vitest/
 
 # Database files
 *.db

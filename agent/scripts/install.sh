@@ -107,10 +107,17 @@ if [ -z "$DEVICE_ID" ]; then
 	DEVICE_ID="${CSLITE_DEVICE_ID:-}"
 fi
 
-if [ -z "$SERVER" ] || [ -z "$API_KEY" ]; then
-	echo "Error: --server and --key (or CSLITE_SERVER and CSLITE_API_KEY) are required." >&2
+if [ -z "$SERVER" ]; then
+	echo "Error: --server (or CSLITE_SERVER) is required." >&2
 	usage
 	exit 1
+fi
+if [ -z "$API_KEY" ]; then
+	if [ "${CSLITE_NON_INTERACTIVE:-0}" = "1" ] || [ ! -r /dev/tty ]; then
+		echo "Error: --key (or CSLITE_API_KEY) is required." >&2
+		usage
+		exit 1
+	fi
 fi
 
 SERVER_BASE="$SERVER"
@@ -131,6 +138,31 @@ is_writable_dir() {
 	return 1
 }
 
+path_dir() {
+	case "${1:-}" in
+		*/*)
+			_pd="${1%/*}"
+			[ -n "$_pd" ] && printf '%s' "$_pd" || printf '/'
+			;;
+		*) printf '.' ;;
+	esac
+}
+
+current_uid() {
+	if command -v id >/dev/null 2>&1; then
+		_uid="$(id -u 2>/dev/null || true)"
+		case "$_uid" in
+			''|*[!0-9]*) ;;
+			*) printf '%s' "$_uid"; return 0 ;;
+		esac
+	fi
+	if [ -n "${EUID:-}" ]; then
+		printf '%s' "$EUID"
+		return 0
+	fi
+	printf '0'
+}
+
 is_termux() {
 	[ -n "${TERMUX_VERSION:-}" ] || [ -d /data/data/com.termux/files/usr ] || [ -d /data/data/com.termux ]
 }
@@ -144,15 +176,32 @@ detect_os() {
 		printf 'openwrt'
 		return 0
 	fi
-	case "$(uname -s 2>/dev/null || echo Linux)" in
+	_uname_s="$(uname -s 2>/dev/null || /usr/bin/uname -s 2>/dev/null || sysctl -n kern.ostype 2>/dev/null || /usr/sbin/sysctl -n kern.ostype 2>/dev/null || true)"
+	if [ -z "$_uname_s" ]; then
+		if [ -d /System/Library/CoreServices ] || [ -f /System/Library/CoreServices/SystemVersion.plist ] || [ -x /usr/bin/sw_vers ]; then
+			_uname_s="Darwin"
+		elif [ -d /proc ] || [ -f /etc/os-release ]; then
+			_uname_s="Linux"
+		fi
+	fi
+	case "$_uname_s" in
 		Darwin*) printf 'macos' ;;
 		Linux*) printf 'linux' ;;
-		*) echo "Unsupported OS: $(uname -s 2>/dev/null || echo unknown)" >&2; exit 1 ;;
+		*) echo "Unsupported OS: ${_uname_s:-unknown}" >&2; exit 1 ;;
 	esac
 }
 
 detect_arch() {
-	m="$(uname -m 2>/dev/null || echo amd64)"
+	m="$(uname -m 2>/dev/null || /usr/bin/uname -m 2>/dev/null || sysctl -n hw.machine 2>/dev/null || /usr/sbin/sysctl -n hw.machine 2>/dev/null || arch 2>/dev/null || /usr/bin/arch 2>/dev/null || true)"
+	if [ -z "$m" ]; then
+		_arm64="$(sysctl -n hw.optional.arm64 2>/dev/null || /usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+		if [ "$_arm64" = "1" ]; then
+			m="arm64"
+		elif [ -r /proc/cpuinfo ]; then
+			m="$(LC_ALL=C sed -n 's/^Architecture[[:space:]]*:[[:space:]]*//p; s/^machine[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | head -n 1 || true)"
+		fi
+	fi
+	[ -z "$m" ] && m="amd64"
 	case "$m" in
 		x86_64|amd64) printf 'amd64' ;;
 		aarch64|arm64|armv8*) printf 'arm64' ;;
@@ -730,7 +779,7 @@ pick_tmp_dir() {
 read_magic_hex() {
 	f="$1"
 	if command -v od >/dev/null 2>&1; then
-		hex="$(dd if="$f" bs=1 count=4 2>/dev/null | od -A n -t x1 2>/dev/null | tr -d ' \t\r\n' || true)"
+		hex="$(dd if="$f" bs=1 count=4 2>/dev/null | od -A n -t x1 2>/dev/null | LC_ALL=C tr -d ' \t\r\n' || true)"
 		if [ -n "$hex" ]; then
 			printf '%s' "$hex"
 			return 0
@@ -750,7 +799,7 @@ verify_binary_magic() {
 	f="$1"
 	os_kind="$2"
 	[ -s "$f" ] || return 1
-	sz="$(wc -c < "$f" 2>/dev/null | tr -d ' ' || echo 0)"
+	sz="$(wc -c < "$f" 2>/dev/null | LC_ALL=C tr -d ' \t\r\n' || echo 0)"
 	case "$sz" in
 		''|*[!0-9]*) sz=0 ;;
 	esac
@@ -772,7 +821,7 @@ verify_binary_magic() {
 	fi
 
 	# Fallback sanity check when neither od nor hexdump exists.
-	head_txt="$(dd if="$f" bs=1 count=32 2>/dev/null | tr -d '\0' || true)"
+	head_txt="$(dd if="$f" bs=1 count=32 2>/dev/null | LC_ALL=C tr -d '\0' || true)"
 	case "$head_txt" in
 		""|'<'*|'#'*|'{'*) return 1 ;;
 	esac
@@ -782,7 +831,7 @@ verify_binary_magic() {
 verify_shell_script() {
 	f="$1"
 	[ -s "$f" ] || return 1
-	first_line="$(sed -n '1p' "$f" 2>/dev/null | tr -d '\r' || true)"
+	first_line="$(sed -n '1p' "$f" 2>/dev/null | LC_ALL=C tr -d '\r' || true)"
 	case "$first_line" in
 		"#!"*) return 0 ;;
 		*) return 1 ;;
@@ -804,7 +853,7 @@ write_config_json() {
 	h_int="${HEARTBEAT_INTERVAL:-60}"
 	case "$p_int" in ''|*[!0-9]*|0) p_int=5 ;; esac
 	case "$h_int" in ''|*[!0-9]*|0) h_int=60 ;; esac
-	mkdir -p "$(dirname "$cfg_file")"
+	mkdir -p "$(path_dir "$cfg_file")"
 	tmp_cfg="${cfg_file}.tmp.$$"
 	cat > "$tmp_cfg" <<EOF
 {
@@ -857,7 +906,7 @@ resolve_shell_bin() {
 
 LOCAL_DIR=""
 if [ -n "${0:-}" ] && [ -f "$0" ]; then
-	LOCAL_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd || true)"
+	LOCAL_DIR="$(CDPATH= cd -- "$(path_dir "$0")/.." 2>/dev/null && pwd || true)"
 fi
 
 fetch_lite_script() {
@@ -1008,7 +1057,7 @@ install_android() {
 	fi
 
 	if [ -n "$boot_hook" ]; then
-		mkdir -p "$(dirname "$boot_hook")"
+		mkdir -p "$(path_dir "$boot_hook")"
 		if [ "$android_env" = "termux" ]; then
 			cat > "$boot_hook" <<EOF
 #!${sh_bin}
@@ -1091,6 +1140,8 @@ start_nohup_fallback() {
 	is_lite="$4"
 	sh_bin="$5"
 	log_file="${cfg_dir}/cslite-agent.log"
+	mkdir -p "$cfg_dir" 2>/dev/null || true
+	is_writable_dir "$cfg_dir" || log_file="${TMP_DIR}/cslite-agent.log"
 	pid_file="${TMP_DIR}/cslite-agent.pid"
 	lite_pid_file="${TMP_DIR}/cslite-agent-lite.pid"
 
@@ -1178,12 +1229,72 @@ ARCH="$(detect_arch)"
 DL_TOOL="$(probe_downloader)"
 TMP_DIR="$(pick_tmp_dir)"
 
+is_auth_code_token() {
+	case "$1" in
+		[0-9][0-9][0-9][0-9][0-9][0-9]|[tT]-[0-9][0-9][0-9][0-9][0-9][0-9]) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+if [ -z "$API_KEY" ]; then
+	if [ -r /dev/tty ] && [ "${CSLITE_NON_INTERACTIVE:-0}" != "1" ]; then
+		printf 'Enter 6-digit auth code (or API key): ' >/dev/tty
+		IFS= read -r _cslite_input </dev/tty || _cslite_input=""
+		API_KEY="$(printf '%s' "$_cslite_input" | tr -d ' \t\r\n')"
+	fi
+	if [ -z "$API_KEY" ]; then
+		echo "Error: 6-digit auth code or API key is required." >&2
+		exit 1
+	fi
+fi
+
+if is_auth_code_token "$API_KEY"; then
+	_code_norm="${API_KEY#[tT]-}"
+	_code_env="${TMP_DIR}/cslite-code.$$"
+	_tried_post=0
+	case "$DL_TOOL" in
+		curl|/system/bin/curl)
+			_tried_post=1
+			"$DL_TOOL" -fsSL -A "CSLite-Installer/1.0" \
+				--connect-timeout 6 -m 15 \
+				-X POST -H "Content-Type: application/json" \
+				-d "{\"code\":\"${_code_norm}\"}" -o "$_code_env" \
+				"${SERVER_BASE}/api/auth/redeem-code?format=env" 2>/dev/null || true
+			;;
+		wget|/system/bin/wget|uclient-fetch)
+			if "$DL_TOOL" --help 2>&1 | grep -q -- '--post-data'; then
+				_tried_post=1
+				"$DL_TOOL" -q --header="Content-Type: application/json" \
+					--post-data="{\"code\":\"${_code_norm}\"}" -O "$_code_env" \
+					"${SERVER_BASE}/api/auth/redeem-code?format=env" 2>/dev/null || true
+			fi
+			;;
+	esac
+	if [ "$_tried_post" -eq 0 ]; then
+		if ! fetch_file "${SERVER_BASE}/t-${_code_norm}?format=env" "$_code_env" "$DL_TOOL" 15 2>/dev/null; then
+			rm -f "$_code_env"
+			echo "Error: failed to redeem auth code ${_code_norm} (disabled, expired, or invalid)." >&2
+			exit 1
+		fi
+	fi
+	[ -f "$_code_env" ] || : > "$_code_env"
+	_resolved_key="$(sed -n 's/^CSLITE_API_KEY=//p' "$_code_env" | head -n 1 | tr -d '\r')"
+	_resolved_dev="$(sed -n 's/^CSLITE_DEVICE_ID=//p' "$_code_env" | head -n 1 | tr -d '\r')"
+	rm -f "$_code_env"
+	if [ -z "$_resolved_key" ]; then
+		echo "Error: auth code ${_code_norm} is invalid, expired, or burned." >&2
+		exit 1
+	fi
+	API_KEY="$_resolved_key"
+	[ -z "$DEVICE_ID" ] && [ -n "$_resolved_dev" ] && DEVICE_ID="$_resolved_dev"
+fi
+
 if [ "$OS" = "android" ]; then
 	install_android
 	exit 0
 fi
 
-# On OpenWrt, automatically choose lite mode if flash space < 12 MB (12288 KB).
+# On OpenWrt, automatically choose lite mode if flash space < 3.5 MB (3584 KB).
 if [ "$OS" = "openwrt" ] && [ "$LITE_MODE" -eq 0 ]; then
 	if df_out="$(df -k /overlay 2>/dev/null)" && [ -n "$df_out" ]; then
 		:
@@ -1194,8 +1305,8 @@ if [ "$OS" = "openwrt" ] && [ "$LITE_MODE" -eq 0 ]; then
 	case "$avail_kb" in
 		''|*[!0-9]*) ;;
 		*)
-			if [ "$avail_kb" -lt 12288 ]; then
-				echo "OpenWrt free flash ${avail_kb} KB < 12288 KB; automatically selecting lite agent."
+			if [ "$avail_kb" -lt 3584 ]; then
+				echo "OpenWrt free flash ${avail_kb} KB < 3584 KB; automatically selecting lite agent."
 				LITE_MODE=1
 			fi
 			;;
@@ -1217,11 +1328,22 @@ elif [ "$OS" = "openwrt" ]; then
 		INSTALL_DIR="$TMP_DIR"
 		echo "OpenWrt flash directories are read-only; installing into ${INSTALL_DIR}"
 	fi
-elif [ "$USER_MODE" -eq 1 ] || [ "$(id -u)" -ne 0 ]; then
-	INSTALL_DIR="${HOME:-$TMP_DIR}/.local/bin"
+elif [ "$USER_MODE" -eq 1 ] || [ "$(current_uid)" -ne 0 ]; then
+	if [ -n "${HOME:-}" ] && { mkdir -p "${HOME}/.local/bin" 2>/dev/null && is_writable_dir "${HOME}/.local/bin"; }; then
+		INSTALL_DIR="${HOME}/.local/bin"
+	else
+		INSTALL_DIR="${TMP_DIR}/cslite-agent"
+	fi
 	USER_MODE=1
 else
-	INSTALL_DIR="/usr/local/bin"
+	if mkdir -p "/usr/local/bin" 2>/dev/null && is_writable_dir "/usr/local/bin"; then
+		INSTALL_DIR="/usr/local/bin"
+	elif [ -n "${HOME:-}" ] && { mkdir -p "${HOME}/.local/bin" 2>/dev/null && is_writable_dir "${HOME}/.local/bin"; }; then
+		INSTALL_DIR="${HOME}/.local/bin"
+	else
+		INSTALL_DIR="${TMP_DIR}/cslite-agent"
+		echo "System bin directory is read-only; installing into ${INSTALL_DIR}"
+	fi
 fi
 
 mkdir -p "$INSTALL_DIR"
@@ -1231,6 +1353,7 @@ trap 'rm -f "$TMP_DL"' EXIT INT TERM
 
 INSTALLED_MODE=""
 INSTALL_BIN=""
+SERVICE_BIN=""
 
 if [ "$LITE_MODE" -eq 0 ]; then
 	BIN_OS="$OS"
@@ -1238,22 +1361,47 @@ if [ "$LITE_MODE" -eq 0 ]; then
 	[ "$BIN_OS" = "macos" ] && BIN_OS="darwin"
 
 	TRY_URL="$BIN_URL"
+	DAEMON_URL=""
 	if [ -z "$TRY_URL" ]; then
 		if [ "$VERSION" = "latest" ]; then
 			TRY_URL="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-agent-${BIN_OS}-${ARCH}"
+			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-daemon-${BIN_OS}-${ARCH}"
 		else
 			TRY_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-agent-${BIN_OS}-${ARCH}"
+			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-daemon-${BIN_OS}-${ARCH}"
 		fi
 	fi
 
 	echo "Downloading cslite-agent (${OS}/${ARCH}) from ${TRY_URL}..."
 	if fetch_file "$TRY_URL" "$TMP_DL" "$DL_TOOL" 20 2>/dev/null && verify_binary_magic "$TMP_DL" "$OS"; then
-		INSTALL_BIN="${INSTALL_DIR}/cslite-agent"
-		chmod 0755 "$TMP_DL"
-		mv "$TMP_DL" "$INSTALL_BIN"
-		INSTALLED_MODE="full"
+		_bin_runnable=1
+		if [ "$OS" = "macos" ] && [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" != "1" ]; then
+			chmod 0755 "$TMP_DL" 2>/dev/null || true
+			"$TMP_DL" version >/dev/null 2>&1 || _bin_runnable=0
+		fi
+		if [ "$_bin_runnable" -eq 1 ]; then
+			INSTALL_BIN="${INSTALL_DIR}/cslite-agent"
+			chmod 0755 "$TMP_DL"
+			mv "$TMP_DL" "$INSTALL_BIN"
+			SERVICE_BIN="$INSTALL_BIN"
+			if [ -n "$DAEMON_URL" ]; then
+				TMP_DAEMON="${TMP_DIR}/cslite-daemon-dl.$$"
+				if fetch_file "$DAEMON_URL" "$TMP_DAEMON" "$DL_TOOL" 20 2>/dev/null && verify_binary_magic "$TMP_DAEMON" "$OS"; then
+					chmod 0755 "$TMP_DAEMON"
+					mv "$TMP_DAEMON" "${INSTALL_DIR}/cslite-daemon"
+					SERVICE_BIN="${INSTALL_DIR}/cslite-daemon"
+				else
+					rm -f "$TMP_DAEMON"
+				fi
+			fi
+			INSTALLED_MODE="full"
+		else
+			echo "Downloaded macOS binary cannot execute here (Recovery/arch mismatch); using server-hosted lite agent..."
+			rm -f "$TMP_DL"
+			LITE_MODE=1
+		fi
 	else
-		echo "Go binary release not available at ${TRY_URL}; using server-hosted lite agent..."
+		echo "Rust binary release not available at ${TRY_URL}; using server-hosted lite agent..."
 		rm -f "$TMP_DL"
 		LITE_MODE=1
 	fi
@@ -1264,6 +1412,7 @@ if [ "$LITE_MODE" -eq 1 ]; then
 	INSTALL_BIN="${INSTALL_DIR}/cslite-agent-lite"
 	chmod 0755 "$TMP_DL"
 	mv "$TMP_DL" "$INSTALL_BIN"
+	SERVICE_BIN="$INSTALL_BIN"
 	INSTALLED_MODE="lite"
 fi
 
@@ -1279,7 +1428,7 @@ elif [ "$OS" = "openwrt" ]; then
 	else
 		CFG_DIR="${TMP_DIR}/cslite-agent"
 	fi
-elif [ "$USER_MODE" -eq 1 ] || [ "$(id -u)" -ne 0 ]; then
+elif [ "$USER_MODE" -eq 1 ] || [ "$(current_uid)" -ne 0 ]; then
 	if [ "$OS" = "macos" ] && [ "$INSTALLED_MODE" = "full" ]; then
 		CFG_DIR="${HOME:-$TMP_DIR}/Library/Application Support/cslite-agent"
 	else
@@ -1290,6 +1439,13 @@ else
 		CFG_DIR="/Library/Application Support/cslite-agent"
 	else
 		CFG_DIR="/etc/cslite-agent"
+	fi
+fi
+if [ -z "${CSLITE_CONFIG_DIR:-}" ]; then
+	mkdir -p "$CFG_DIR" 2>/dev/null || true
+	if ! is_writable_dir "$CFG_DIR"; then
+		CFG_DIR="${TMP_DIR}/cslite-agent"
+		mkdir -p "$CFG_DIR" 2>/dev/null || true
 	fi
 fi
 CFG_FILE="${CFG_DIR}/config.json"
@@ -1304,48 +1460,18 @@ if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" = "1" ]; then
 	exit 0
 fi
 
-if [ "$INSTALLED_MODE" = "full" ]; then
-	if [ "$OS" = "linux" ] && { [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; }; then
-		set -- install --server "$SERVER" --key "$API_KEY"
-		[ -n "$DEVICE_NAME" ] && set -- "$@" --name "$DEVICE_NAME"
-		[ -n "$DEVICE_ID" ] && set -- "$@" --device-id "$DEVICE_ID"
-		[ -n "$POLL_INTERVAL" ] && set -- "$@" --poll "$POLL_INTERVAL"
-		[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
-		[ "$USER_MODE" -eq 1 ] && set -- "$@" --user
-		if is_openrc && [ "$USER_MODE" -eq 0 ]; then
-			if "$INSTALL_BIN" "$@"; then
-				exit 0
-			fi
-			write_config_json "$CFG_FILE"
-			install_openrc_service "$INSTALL_BIN" "$CFG_DIR" "$CFG_FILE" 0 "$SH_BIN"
-			exit 0
-		fi
+IS_LITE=0
+[ "$INSTALLED_MODE" = "lite" ] && IS_LITE=1
+
+save_agent_config() {
+	if [ "$IS_LITE" -eq 1 ]; then
+		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
+	else
 		write_config_json "$CFG_FILE"
-		start_nohup_fallback "$INSTALL_BIN" "$CFG_DIR" "$CFG_FILE" 0 "$SH_BIN"
-		exit 0
 	fi
+}
 
-	set -- install --server "$SERVER" --key "$API_KEY"
-	[ -n "$DEVICE_NAME" ] && set -- "$@" --name "$DEVICE_NAME"
-	[ -n "$DEVICE_ID" ] && set -- "$@" --device-id "$DEVICE_ID"
-	[ -n "$POLL_INTERVAL" ] && set -- "$@" --poll "$POLL_INTERVAL"
-	[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
-	[ "$USER_MODE" -eq 1 ] && set -- "$@" --user
-
-	"$INSTALL_BIN" "$@"
-	if [ "$OS" = "openwrt" ] && [ ! -x /etc/init.d/cslite-agent ]; then
-		mkdir -p /etc/init.d
-		if fetch_openwrt_init "${TMP_DIR}/cslite-init.$$"; then
-			chmod 0755 "${TMP_DIR}/cslite-init.$$"
-			mv "${TMP_DIR}/cslite-init.$$" /etc/init.d/cslite-agent
-			/etc/init.d/cslite-agent enable
-			/etc/init.d/cslite-agent restart || /etc/init.d/cslite-agent start
-		fi
-	fi
-	exit 0
-fi
-
-# Lite agent installation & service setup across OpenWrt, Linux, macOS
+# Unified service setup across OpenWrt, Linux, macOS (both Rust daemon/agent and lite shell)
 case "$OS" in
 	openwrt)
 		mkdir -p "$CFG_DIR" 2>/dev/null || true
@@ -1359,19 +1485,28 @@ case "$OS" in
 				echo "Warning: could not download OpenWrt init script; saving config only." >&2
 			fi
 		fi
-		set -- install --server "$SERVER" --key "$API_KEY"
-		[ -n "$DEVICE_NAME" ] && set -- "$@" --name "$DEVICE_NAME"
-		[ -n "$DEVICE_ID" ] && set -- "$@" --device-id "$DEVICE_ID"
-		[ -n "$POLL_INTERVAL" ] && set -- "$@" --poll "$POLL_INTERVAL"
-		[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
-		CSLITE_CONFIG_DIR="$CFG_DIR" "$SH_BIN" "$INSTALL_BIN" "$@"
+		if [ "$IS_LITE" -eq 1 ]; then
+			set -- install --server "$SERVER" --key "$API_KEY"
+			[ -n "$DEVICE_NAME" ] && set -- "$@" --name "$DEVICE_NAME"
+			[ -n "$DEVICE_ID" ] && set -- "$@" --device-id "$DEVICE_ID"
+			[ -n "$POLL_INTERVAL" ] && set -- "$@" --poll "$POLL_INTERVAL"
+			[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
+			CSLITE_CONFIG_DIR="$CFG_DIR" "$SH_BIN" "$INSTALL_BIN" "$@"
+		else
+			write_config_json "$CFG_FILE"
+			if [ -x "$INIT_DST" ]; then
+				"$INIT_DST" enable >/dev/null 2>&1 || true
+				"$INIT_DST" restart || "$INIT_DST" start
+				echo "Installed and started OpenWrt service cslite-agent (${SERVICE_BIN})"
+			fi
+		fi
 		if [ ! -x "$INIT_DST" ]; then
-			start_nohup_fallback "$INSTALL_BIN" "$CFG_DIR" "$CFG_FILE" 1 "$SH_BIN"
+			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
 		fi
 		;;
 
 	linux)
-		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
+		save_agent_config
 		if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
 			if [ "$USER_MODE" -eq 1 ]; then
 				UNIT_PATH="${XDG_CONFIG_HOME:-${HOME:-$TMP_DIR}/.config}/systemd/user/cslite-agent.service"
@@ -1384,7 +1519,9 @@ case "$OS" in
 				WANTS_LINE="Wants=network-online.target"
 				WANTED_BY="multi-user.target"
 			fi
-			mkdir -p "$(dirname "$UNIT_PATH")"
+			mkdir -p "$(path_dir "$UNIT_PATH")"
+			EXEC_LINE="${SERVICE_BIN} run --config ${CFG_FILE}"
+			[ "$USER_MODE" -eq 1 ] && [ "$IS_LITE" -eq 0 ] && EXEC_LINE="${EXEC_LINE} --user"
 			cat > "${UNIT_PATH}.tmp.$$" <<EOF
 [Unit]
 Description=Cslite Lightweight Agent
@@ -1394,7 +1531,7 @@ ${WANTS_LINE}
 [Service]
 Type=simple
 Environment=CSLITE_CONFIG_DIR=${CFG_DIR}
-ExecStart=${INSTALL_BIN} run --config ${CFG_FILE}
+ExecStart=${EXEC_LINE}
 Restart=always
 RestartSec=5
 
@@ -1404,37 +1541,49 @@ EOF
 			mv "${UNIT_PATH}.tmp.$$" "$UNIT_PATH"
 			if [ "$USER_MODE" -eq 1 ]; then
 				if systemctl --user daemon-reload && systemctl --user enable cslite-agent && systemctl --user restart cslite-agent; then
-					echo "Installed and started user systemd service cslite-agent (${INSTALL_BIN})"
+					echo "Installed and started user systemd service cslite-agent (${SERVICE_BIN})"
 					exit 0
 				fi
 				echo "systemd --user unavailable; falling back to background process..."
-				start_nohup_fallback "$INSTALL_BIN" "$CFG_DIR" "$CFG_FILE" 1 "$SH_BIN"
+				start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
 			else
 				systemctl daemon-reload
 				systemctl enable cslite-agent
 				systemctl restart cslite-agent
-				echo "Installed and started systemd service cslite-agent (${INSTALL_BIN})"
+				echo "Installed and started systemd service cslite-agent (${SERVICE_BIN})"
 			fi
 		elif is_openrc && [ "$USER_MODE" -eq 0 ]; then
-			install_openrc_service "$INSTALL_BIN" "$CFG_DIR" "$CFG_FILE" 1 "$SH_BIN"
+			install_openrc_service "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
 		else
-			start_nohup_fallback "$INSTALL_BIN" "$CFG_DIR" "$CFG_FILE" 1 "$SH_BIN"
+			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
 		fi
 		;;
 
 	macos)
-		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
+		save_agent_config
 		LABEL="com.cslite.agent"
 		if [ "$USER_MODE" -eq 1 ]; then
-			PLIST_PATH="${HOME}/Library/LaunchAgents/${LABEL}.plist"
-			LOG_PATH="${HOME}/Library/Logs/cslite-agent.log"
-			DOMAIN="gui/$(id -u)"
+			PLIST_PATH="${HOME:-$TMP_DIR}/Library/LaunchAgents/${LABEL}.plist"
+			LOG_PATH="${HOME:-$TMP_DIR}/Library/Logs/cslite-agent.log"
+			DOMAIN="gui/$(current_uid)"
 		else
 			PLIST_PATH="/Library/LaunchDaemons/${LABEL}.plist"
 			LOG_PATH="/Library/Logs/cslite-agent.log"
 			DOMAIN="system"
 		fi
-		mkdir -p "$(dirname "$PLIST_PATH")" "$(dirname "$LOG_PATH")"
+		if ! command -v launchctl >/dev/null 2>&1 ||
+			! mkdir -p "$(path_dir "$PLIST_PATH")" "$(path_dir "$LOG_PATH")" 2>/dev/null ||
+			! is_writable_dir "$(path_dir "$PLIST_PATH")"; then
+			echo "macOS launchd paths are unavailable or read-only (Recovery mode); starting background agent..."
+			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
+			exit 0
+		fi
+		SH_ARG_XML=""
+		[ "$IS_LITE" -eq 1 ] && SH_ARG_XML="		<string>$(xml_escape "$SH_BIN")</string>
+"
+		USER_ARG_XML=""
+		[ "$IS_LITE" -eq 0 ] && [ "$USER_MODE" -eq 1 ] && USER_ARG_XML="		<string>--user</string>
+"
 		cat > "${PLIST_PATH}.tmp.$$" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1451,12 +1600,11 @@ EOF
 	</dict>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$(xml_escape "$SH_BIN")</string>
-		<string>$(xml_escape "$INSTALL_BIN")</string>
+${SH_ARG_XML}		<string>$(xml_escape "$SERVICE_BIN")</string>
 		<string>run</string>
 		<string>--config</string>
 		<string>$(xml_escape "$CFG_FILE")</string>
-	</array>
+${USER_ARG_XML}	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -1470,10 +1618,13 @@ EOF
 EOF
 		mv "${PLIST_PATH}.tmp.$$" "$PLIST_PATH"
 		launchctl bootout "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || true
-		if ! launchctl bootstrap "$DOMAIN" "$PLIST_PATH" 2>/dev/null; then
-			launchctl load -w "$PLIST_PATH"
+		if launchctl bootstrap "$DOMAIN" "$PLIST_PATH" 2>/dev/null || launchctl load -w "$PLIST_PATH" 2>/dev/null; then
+			launchctl kickstart -k "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || true
+			echo "Installed and started launchd service ${LABEL} (${SERVICE_BIN})"
+		else
+			rm -f "$PLIST_PATH"
+			echo "launchd bootstrap unavailable; starting background agent..."
+			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
 		fi
-		launchctl kickstart -k "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || true
-		echo "Installed and started launchd service ${LABEL} (${INSTALL_BIN})"
 		;;
 esac

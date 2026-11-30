@@ -1,0 +1,8 @@
+interface:
+  display_name: "CSLite Remote"
+  short_description: "Control and inspect remote VPS/hosts managed in CSLite."
+  brand_color: "#C6613F"
+  default_prompt: "Use $cslite-remote to inspect online CSLite nodes and run diagnostics."
+
+policy:
+  allow_implicit_invocation: true

@@ -214,7 +214,7 @@ parse_flags() {
 	done
 
 	if [ "$cfg_flag_set" -eq 1 ] && [ -z "${CSLITE_CONFIG_DIR:-}" ]; then
-		CONFIG_DIR="$(dirname "$CONFIG_FILE")"
+		CONFIG_DIR="$(path_dir "$CONFIG_FILE")"
 		if [ -z "${CSLITE_STATE_FILE:-}" ]; then
 			STATE_FILE="${CONFIG_DIR}/state.json"
 		fi

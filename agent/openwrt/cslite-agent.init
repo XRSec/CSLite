@@ -13,6 +13,9 @@ DEFAULT_CONF="/etc/cslite-agent/config.json"
 select_prog() {
 	root="${CSLITE_ROOT_PREFIX:-}"
 	for candidate in \
+		"${root}/usr/bin/cslite-daemon" \
+		"${root}/etc/cslite-agent/cslite-daemon" \
+		"${root}/data/cslite-agent/cslite-daemon" \
 		"${root}${PROG_FULL}" \
 		"${root}/etc/cslite-agent/cslite-agent" \
 		"${root}/data/cslite-agent/cslite-agent" \

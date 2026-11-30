@@ -1,6 +1,6 @@
 import type { CommandDTO, DeviceDTO, HealthHistoryRange, HealthHistoryResponse } from '../../../shared/types';
 import { api } from '../api';
-import { bindUptimeTooltips, commandSourceBadge, healthTimelineHtml, metricBar, osBadge, statusBadge } from '../components/badges';
+import { bindAdaptiveDotStrips, bindUptimeTooltips, commandSourceBadge, healthTimelineHtml, metricBar, osBadge, statusBadge } from '../components/badges';
 import { btn, cardHtml, hEmp, hLnk, hMs, hRow, hStk, hTr, ipCopyHtml, kpiCardHtml, on, onAll, pageHeadHtml, tableHtml, tabsHtml } from '../components/ui';
 import { icons } from '../icons';
 import { navigate, type RouteContext } from '../router';
@@ -21,10 +21,10 @@ import { formatCadence, showDeviceIpsModal } from './devices';
 
 const HEALTH_RANGE_KEY = 'cslite_health_range';
 const HEALTH_RANGES: ReadonlyArray<readonly [HealthHistoryRange, string, string]> = [
-  ['1h', '1小时', '5m/格'],
-  ['24h', '24小时', '1h/格'],
-  ['7d', '7天', '1d/格'],
-  ['30d', '30天', '1d/格'],
+  ['1h', '1小时', '30s/格'],
+  ['24h', '24小时', '15m/格'],
+  ['7d', '7天', '1h/格'],
+  ['30d', '30天', '6h/格'],
 ];
 
 function loadSavedHealthRange(): HealthHistoryRange {
@@ -81,7 +81,7 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
     healthLoading = true;
     paintAll();
     try {
-      const next = await api.getHealthHistory({ range, tz: resolveTzParam() });
+      const next = await api.getHealthHistory({ range, tz: resolveTzParam(), dense: 1 });
       if (ctx.isStale() || seq !== healthReqSeq) return;
       healthHistory = next;
     } catch {
@@ -110,7 +110,7 @@ export async function renderDashboard(ctx: RouteContext): Promise<void> {
                 return s;
               })
               .catch(() => null),
-        api.getHealthHistory({ range, tz: resolveTzParam() }).catch(() => null),
+        api.getHealthHistory({ range, tz: resolveTzParam(), dense: 1 }).catch(() => null),
       ]);
       if (ctx.isStale()) return;
       devices = fleet.devices;
@@ -256,10 +256,13 @@ function paint(
           const d = devMap.get(s.device_id)!;
           const p = s.uptime_pct;
           const pCls = p === null ? 'mut' : p >= 98 ? 'tok' : p >= 85 ? 'twn' : 'ter';
-          const miniDots = (s.slots.length ? s.slots.slice(-12) : [])
-            .map((st) => `<i class="up-dot up-${st}"></i>`)
+          const miniSlots = s.slots.length ? s.slots.slice(-60) : [];
+          const miniLen = miniSlots.length;
+          const miniDef = 16;
+          const miniDots = miniSlots
+            .map((st, idx) => `<i class="up-dot up-${st}${idx < miniLen - miniDef ? ' hidden' : ''}"></i>`)
             .join('');
-          return `<div class="avail-row" data-go-device="${esc(d.id)}"><span class="row gxs min-w-0">${osBadge(d.platform, 'sm')}<strong class="truncate txs">${esc(d.name)}</strong></span>${miniDots ? `<span class="up-strip avail-mini">${miniDots}</span>` : '<span></span>'}<span class="mono num t2xs nw ${pCls}">${p === null ? '--' : `${p.toFixed(1)}%`}</span></div>`;
+          return `<div class="avail-row" data-go-device="${esc(d.id)}"><span class="row gxs min-w-0">${osBadge(d.platform, 'sm')}<strong class="truncate txs">${esc(d.name)}</strong></span>${miniDots ? `<span class="up-strip avail-mini" data-fit-dot="6" data-fit-gap="3" data-fit-min="8" data-fit-def="${miniDef}">${miniDots}</span>` : '<span></span>'}<span class="mono num t2xs nw ${pCls}">${p === null ? '--' : `${p.toFixed(1)}%`}</span></div>`;
         })
         .join('')}</div>`
     : '';
@@ -314,4 +317,5 @@ function paint(
     if (cid) navigate(`/commands?inspect=${encodeURIComponent(cid)}`);
   });
   bindUptimeTooltips(root);
+  bindAdaptiveDotStrips(root);
 }

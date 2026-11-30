@@ -84,11 +84,11 @@ make dev                # Start local Node server with watch mode
 make dev-worker         # Run Cloudflare Workers locally (wrangler dev)
 make deploy-worker      # Build Web UI and deploy to Cloudflare Workers
 make build-scf          # Package Tencent Cloud SCF bundle -> deploy/scf/dist/cslite-scf.zip
-make build-agent        # Build cslite-agent binary for the host OS/arch
-make build-agent-all    # Cross-compile Go binaries for Linux / macOS / Windows -> dist/agent/
+make build-agent        # Build Rust cslite-daemon + cslite-agent binaries for the host OS/arch
+make build-agent-all    # Cross-compile Rust musl binaries for Linux (amd64/arm64/armv7) -> dist/agent/
 make build-openwrt-ipk  # Build OpenWrt .ipk packages -> dist/openwrt/
 make docker-build       # Build multi-stage Node 22 Alpine Docker image
-make test               # Run build-web + typecheck + vitest + go vet + go test -race
+make test               # Run build-web + typecheck + vitest + cargo test (tls & no-tls)
 ```
 
 ### Connect & Upgrade Agents
@@ -96,7 +96,7 @@ make test               # Run build-web + typecheck + vitest + go vet + go test 
 Bind a device in the Web UI to receive its device-scoped API key (`ak_dev_...`) and one-line installer command:
 
 ```bash
-# Linux / OpenWrt / macOS (auto-selects Go binary or BusyBox Lite script)
+# Linux / OpenWrt / macOS (auto-selects Rust daemon+agent binary or BusyBox Lite script)
 curl -fsSL https://your-cslite-host/i | sh -s -- <api_key> [device_id] [name]
 
 # Trigger in-place self-upgrade via UI "Upgrade Agent" button or /u script

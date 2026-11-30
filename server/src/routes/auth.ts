@@ -17,11 +17,13 @@ import {
   sha256Hex,
   verifyPassword,
 } from '../lib/crypto';
+import { redeemAuthCode } from '../lib/auth-codes';
 import { writeAuditLog } from '../lib/reconcile';
 import {
   escapeLike,
   fail,
   getClientIp,
+  getRequestOrigin,
   ok,
   parsePagination,
   readJsonBody,
@@ -475,6 +477,40 @@ export function createAuthRoutes(): Hono<AppEnv> {
     });
 
     return ok(c, { deleted_at: nowIso }, 'User deleted');
+  });
+
+  router.post('/redeem-code', async (c) => {
+    const driver = c.get('driver');
+    const config = c.get('config');
+    const body = await readJsonBody<{ code?: string }>(c, config.maxPayloadBytes);
+    const rawCode = typeof body.code === 'string' ? body.code : '';
+    const format = c.req.query('format') || '';
+    const res = await redeemAuthCode(driver, config, rawCode, getRequestOrigin(c));
+    if (format === 'env') {
+      if (!res.ok) {
+        const status = res.reason === 'invalid_format' ? 400 : res.reason === 'mismatch' ? 401 : 410;
+        return c.text(`ERROR=${res.reason}\n`, status, { 'Cache-Control': 'no-store' });
+      }
+      return c.text(
+        `CSLITE_API_KEY=${res.data.api_key}\nCSLITE_DEVICE_ID=${res.data.device_id}\n`,
+        200,
+        { 'Cache-Control': 'no-store' },
+      );
+    }
+    if (!res.ok) {
+      if (res.reason === 'invalid_format') {
+        return fail(c, ErrorCode.VALIDATION_ERROR, '请输入 6 位数字授权码', 400);
+      }
+      if (res.reason === 'mismatch') {
+        const msg =
+          res.remainingAttempts !== undefined
+            ? `授权码无效或已过期（还剩 ${res.remainingAttempts} 次尝试机会）`
+            : '授权码无效或已过期';
+        return fail(c, ErrorCode.INVALID_CREDENTIALS, msg, 401);
+      }
+      return fail(c, ErrorCode.INVALID_CREDENTIALS, '授权码无效、已过期或已达使用上限，请在后台重新开启', 410);
+    }
+    return ok(c, res.data, 'Auth code redeemed');
   });
 
   return router;

@@ -3,6 +3,7 @@ import { createApp } from '../src/app';
 import { buildConfig } from '../src/config';
 import type { SqlDriver } from '../src/db/driver';
 import { createNodeSqliteDriver } from '../src/db/node-sqlite';
+import { computeTotp6 } from '../src/lib/auth-codes';
 import { registerTestCleanup, reqJson, setupTestApp, trackDriver } from './helpers';
 
 registerTestCleanup();
@@ -499,4 +500,180 @@ describe("Cslite API — Per-Device Deploy Keys & Migrations", () => {
     }
   });
 
+  it('manages default-off 6-digit TOTP auth codes, validates step and step-1, supports POST redeem and /t-code, and enforces 5-fail and 5-use circuit breakers', async () => {
+    const { app, driver } = await setupTestApp({
+      CSLITE_ENCRYPTION_KEY: 'auth-code-secret',
+    });
+
+    const login = await reqJson<{ session_token: string }>(app, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin' }),
+    });
+    const token = login.body.data.session_token;
+
+    const dev = await reqJson<{ id: string; api_key: string }>(
+      app,
+      'https://cs.example.com/api/devices',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'macOS Recovery', platform: 'macos' }),
+      },
+    );
+    expect(dev.res.status).toBe(201);
+    const devId = dev.body.data.id;
+
+    // Default OFF
+    const initialStatus = await reqJson<{ enabled: boolean; step_seconds: number }>(
+      app,
+      `https://cs.example.com/api/devices/${devId}/auth-code`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(initialStatus.res.status).toBe(200);
+    expect(initialStatus.body.data.enabled).toBe(false);
+    expect(initialStatus.body.data.step_seconds).toBe(60);
+
+    // Enable 6-digit TOTP auth code
+    const enabledRes = await reqJson<{
+      enabled: boolean;
+      code: string;
+      totp_secret: string;
+      step_seconds: number;
+      max_uses: number;
+      remaining_uses: number;
+      curl_command: string;
+    }>(app, `https://cs.example.com/api/devices/${devId}/auth-code`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(enabledRes.res.status).toBe(201);
+    const { code, totp_secret } = enabledRes.body.data;
+    expect(enabledRes.body.data.enabled).toBe(true);
+    expect(code).toMatch(/^\d{6}$/);
+    expect(enabledRes.body.data.max_uses).toBe(5);
+    expect(enabledRes.body.data.remaining_uses).toBe(5);
+    expect(enabledRes.body.data.curl_command).toBe('curl -fsSL https://cs.example.com/i | sh');
+
+    // Naked numeric root path must NOT redeem (falls through to UI SPA shell)
+    const nakedRes = await app.request(`https://cs.example.com/${code}`, {
+      headers: { 'User-Agent': 'curl/8.7.1' },
+    });
+    expect(nakedRes.headers.get('content-type')).toContain('text/html');
+    expect(await nakedRes.text()).not.toContain(dev.body.data.api_key);
+
+    // 1st redemption via POST /api/auth/redeem-code (JSON for login tab)
+    const postJson = await reqJson<{
+      device_id: string;
+      device_name: string;
+      api_key: string;
+      remaining_uses: number;
+      max_uses: number;
+    }>(app, 'https://cs.example.com/api/auth/redeem-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    expect(postJson.res.status).toBe(200);
+    expect(postJson.body.data.device_id).toBe(devId);
+    expect(postJson.body.data.api_key).toBe(dev.body.data.api_key);
+    expect(postJson.body.data.remaining_uses).toBe(4);
+
+    // 2nd redemption via POST /api/auth/redeem-code?format=env (used by curl .../i | sh) using step - 1 grace code
+    const prevStep = Math.floor(Date.now() / 60_000) - 1;
+    const prevCode = await computeTotp6(totp_secret, prevStep);
+    const postEnv = await app.request('https://cs.example.com/api/auth/redeem-code?format=env', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'CSLite-Installer/1.0' },
+      body: JSON.stringify({ code: prevCode }),
+    });
+    expect(postEnv.status).toBe(200);
+    const postEnvTxt = await postEnv.text();
+    expect(postEnvTxt).toContain(`CSLITE_API_KEY=${dev.body.data.api_key}`);
+    expect(postEnvTxt).toContain(`CSLITE_DEVICE_ID=${devId}`);
+
+    // 3rd redemption via /t-XXXXXX browser HTML (Accept: text/html)
+    const tHtml = await app.request(`https://cs.example.com/t-${code}`, {
+      headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 Safari/605.1.15' },
+    });
+    expect(tHtml.status).toBe(200);
+    expect(tHtml.headers.get('content-type')).toContain('text/html');
+    expect(tHtml.headers.get('cache-control')).toBe('no-store');
+    const tHtmlBody = await tHtml.text();
+    expect(tHtmlBody).toContain('macOS Recovery');
+    expect(tHtmlBody).toContain(dev.body.data.api_key);
+    expect(tHtmlBody).toContain('2/5');
+
+    // 4th redemption via /t-XXXXXX curl CLI shell script
+    const tCurl = await app.request(`https://cs.example.com/t-${code}`, {
+      headers: { 'User-Agent': 'curl/8.7.1', Accept: '*/*' },
+    });
+    expect(tCurl.status).toBe(200);
+    expect(tCurl.headers.get('content-type')).toContain('text/x-shellscript');
+    const tCurlBody = await tCurl.text();
+    expect(tCurlBody).toContain(`API_KEY="${dev.body.data.api_key}"`);
+    expect(tCurlBody).toContain(`DEVICE_ID="${devId}"`);
+
+    // 5th redemption burns the record; 6th returns 410
+    const fifthEnv = await app.request(`https://cs.example.com/t-${code}?format=env`, {
+      headers: { 'User-Agent': 'curl/8.7.1' },
+    });
+    expect(fifthEnv.status).toBe(200);
+
+    const sixthPost = await reqJson(app, 'https://cs.example.com/api/auth/redeem-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    expect(sixthPost.res.status).toBe(410);
+
+    // Re-enable and verify 5-failed-attempt circuit breaker burns the active code
+    const enabled2 = await reqJson<{ code: string }>(
+      app,
+      `https://cs.example.com/api/devices/${devId}/auth-code`,
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(enabled2.res.status).toBe(201);
+    const valid2 = enabled2.body.data.code;
+    const wrongCode = valid2 === '000000' ? '000001' : '000000';
+
+    for (let i = 0; i < 5; i++) {
+      const failRes = await reqJson(app, 'https://cs.example.com/api/auth/redeem-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: wrongCode }),
+      });
+      expect(failRes.res.status).toBe(401);
+    }
+
+    // Even the valid code is now burned (410)
+    const afterBurn = await reqJson(app, 'https://cs.example.com/api/auth/redeem-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: valid2 }),
+    });
+    expect(afterBurn.res.status).toBe(410);
+
+    // Re-enable, verify manual DELETE disables, and expired row returns 410
+    const enabled3 = await reqJson<{ code: string }>(
+      app,
+      `https://cs.example.com/api/devices/${devId}/auth-code`,
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(enabled3.res.status).toBe(201);
+    const delRes = await reqJson<{ enabled: boolean }>(
+      app,
+      `https://cs.example.com/api/devices/${devId}/auth-code`,
+      { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(delRes.res.status).toBe(200);
+    expect(delRes.body.data.enabled).toBe(false);
+
+    const afterDel = await reqJson(app, 'https://cs.example.com/api/auth/redeem-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: enabled3.body.data.code }),
+    });
+    expect(afterDel.res.status).toBe(410);
+  });
 });
