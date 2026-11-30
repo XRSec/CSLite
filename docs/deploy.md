@@ -2,6 +2,11 @@
 
 本文档涵盖 Cslite 服务端（本地 Node.js、Docker、Cloudflare Workers + D1、腾讯云 SCF + 腾讯云 CDN）与跨平台 Agent（Linux、OpenWrt、macOS、Windows）的完整部署步骤。
 
+> **专题部署与安全文档**：
+> - [**Cloudflare Workers + D1 部署指南**](./deploy-workers.md)（Fork 导入 / 本地 Clone 部署、国内外分线路 CDN）
+> - [**腾讯云云函数 SCF + CDN 部署指南**](./deploy-scf.md)（Fork / 本地打包上传、MySQL/Turso 配置、回源鉴权）
+> - [**安全加固与防扫描规则指南**](./security-hardening.md)（Cloudflare WAF、腾讯云 CDN 限频与防扫规则、应用层安全）
+
 ---
 
 ## 1. 本地 Node.js 与 Docker 部署

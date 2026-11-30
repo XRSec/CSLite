@@ -1,0 +1,31 @@
+# Reference Wrangler configuration for Cloudflare Workers + D1 deployment.
+# Copy to server/wrangler.toml (or replace placeholders) and fill in your D1 database_id and domain.
+# See docs/deploy-workers.md for Fork / Local CLI setup and split-routing CDN instructions.
+
+name = "cslite"
+main = "src/entry-worker.ts"
+compatibility_date = "2026-01-01"
+
+# Optional: bind custom domain + split-routing origin (required if using Tencent Cloud CDN mainland acceleration)
+# routes = [
+#   { pattern = "cs-origin.example.com", custom_domain = true },
+#   { pattern = "cs.example.com/*", zone_name = "example.com" }
+# ]
+
+[vars]
+PUBLIC_BASE_URL = "https://cs.example.com"
+CSLITE_COOKIE_SECURE = "true"
+CSLITE_ALLOW_REGISTRATION = "false"
+CSLITE_HEARTBEAT_INTERVAL = "300"
+CSLITE_POLL_INTERVAL = "60"
+TZ = "Asia/Shanghai"
+
+# Periodic log-retention cleanup (every 6 hours)
+[triggers]
+crons = ["0 */6 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cslite-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"

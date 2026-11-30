@@ -121,7 +121,11 @@ irm https://your-cslite-host/i.ps1 | iex
 
 ## 文档导航
 
-- **部署全指南**（Node / Docker / Cloudflare Workers + D1 / 腾讯云 SCF + CDN / 多平台 Agent）：[`docs/deploy.md`](./deploy.md)
+- **部署与安全指南**：
+  - 部署全指南（Node / Docker / 多平台 Agent）：[`docs/deploy.md`](./deploy.md)
+  - **Cloudflare Workers + D1 部署指南**（支持 Fork 导入自动构建 / 本地 Clone + 国内外分流 CDN）：[`docs/deploy-workers.md`](./deploy-workers.md)
+  - **腾讯云云函数 SCF + CDN 部署指南**（支持 Fork / 本地打包上传 + 回源鉴权）：[`docs/deploy-scf.md`](./deploy-scf.md)
+  - **安全加固与防扫描规则指南**（Cloudflare WAF 自定义规则 / 腾讯云 CDN 限频 / 应用层加固）：[`docs/security-hardening.md`](./security-hardening.md)
 - **服务端概览与数据模型**：
   - [`docs/server/overview.md`](./server/overview.md)
   - [`docs/server/data-models.md`](./server/data-models.md)

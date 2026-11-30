@@ -1,4 +1,4 @@
-import type { DeviceDTO, GroupDTO, PlatformType } from '../../../shared/types';
+import type { DeviceDTO, DeviceHealthSummaryDTO, GroupDTO, PlatformType } from '../../../shared/types';
 import { api, ApiError } from '../api';
 import type { PollSlotState } from '../components/badges';
 import { openUpgradeDevicesModal, showDeviceIpsModal } from '../components/device-modals';
@@ -42,6 +42,7 @@ import {
   deviceGroupIds,
   deviceIps,
   esc,
+  getActiveTimeZone,
   platformMeta,
 } from '../utils';
 
@@ -77,6 +78,8 @@ function saveDevCols(cols: Set<OptCol>): void {
 export async function renderDevices(ctx: RouteContext): Promise<void> {
   let devices: DeviceDTO[] = [];
   let groups: GroupDTO[] = [];
+  let healthMap = new Map<string, DeviceHealthSummaryDTO>();
+  let healthLabels: string[] = [];
   let search = '';
   let statusFilter = '';
   let platformFilter = '';
@@ -112,7 +115,7 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
 
   const loadData = async (silent = false) => {
     try {
-      const [fleet] = await Promise.all([
+      const [fleet, , hist] = await Promise.all([
         api.fetchFleet(),
         state.systemInfo
           ? Promise.resolve(state.systemInfo)
@@ -124,10 +127,13 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
                 return s;
               })
               .catch(() => null),
+        api.getHealthHistory({ range: '1h', tz: getActiveTimeZone() || undefined }).catch(() => null),
       ]);
       if (ctx.isStale()) return;
       devices = fleet.devices;
       groups = fleet.groups;
+      healthMap = new Map((hist?.devices ?? []).map((s) => [s.device_id, s]));
+      healthLabels = (hist?.buckets ?? []).map((b) => b.label);
       state.devicesCache = devices;
       state.groupsCache = groups;
       syncHostTabs(devices);
@@ -204,6 +210,8 @@ export async function renderDevices(ctx: RouteContext): Promise<void> {
         selected,
         expandedIds,
         groupName,
+        histSummary: healthMap.get(d.id),
+        histLabels: healthLabels,
       }))
       .join('');
 

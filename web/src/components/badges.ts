@@ -106,7 +106,7 @@ const SLOT_LABELS: Record<PollSlotState, string> = {
 /** Render Uptime-style N-capsule polling status strip with relative window tooltips. */
 export function uptimeDotsHtml(
   slots: PollSlotState[],
-  opts?: { lg?: boolean; label?: string; windowSec?: number },
+  opts?: { lg?: boolean; label?: string; windowSec?: number; labels?: string[] },
 ): string {
   const winSec = Math.max(5, Number(opts?.windowSec) || 60);
   const n = slots.length;
@@ -114,7 +114,8 @@ export function uptimeDotsHtml(
     .map((s, idx) => {
       const ago = n - 1 - idx;
       const sec = ago * winSec;
-      const when = ago === 0 ? '最近轮询窗口' : sec >= 60 ? `约 ${Math.round(sec / 60)} 分钟前` : `约 ${sec} 秒前`;
+      const customLbl = opts?.labels?.[idx];
+      const when = customLbl || (ago === 0 ? '最近轮询窗口' : sec >= 60 ? `约 ${Math.round(sec / 60)} 分钟前` : `约 ${sec} 秒前`);
       return `<i class="up-dot up-${s}" title="${esc(`${when} · ${SLOT_LABELS[s]}`)}"></i>`;
     })
     .join('');

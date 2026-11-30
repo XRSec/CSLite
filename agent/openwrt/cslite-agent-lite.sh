@@ -778,14 +778,19 @@ openssl_http_request() {
 		content_len="$(printf '%s' "$body" | wc -c | tr -d ' \t\r\n')"
 	fi
 
+	req_f="${out_f}.req"
+	write_http_request "$method" "$URL_PATH" "$URL_HOST_HDR" "$body" "$content_len" >"$req_f" || {
+		rm -f "$req_f" "$raw_f"
+		return 1
+	}
+
 	trc=0
 	if [ "$URL_SCHEME" = "https" ]; then
 		connect_host="$URL_HOST"
 		case "$connect_host" in
 			*:*) connect_host="[${connect_host}]" ;;
 		esac
-		write_http_request "$method" "$URL_PATH" "$URL_HOST_HDR" "$body" "$content_len" | \
-			"$HTTP_CLIENT" s_client -quiet -ign_eof -connect "${connect_host}:${URL_PORT}" -servername "$URL_HOST" >"$raw_f" 2>"$err_f" || trc=$?
+		http_run_with_timeout 30 "$HTTP_CLIENT" s_client -quiet -ign_eof -connect "${connect_host}:${URL_PORT}" -servername "$URL_HOST" <"$req_f" >"$raw_f" 2>"$err_f" || trc=$?
 	elif [ "$URL_SCHEME" = "http" ]; then
 		nc_bin=""
 		if command -v nc >/dev/null 2>&1; then
@@ -797,16 +802,16 @@ openssl_http_request() {
 		fi
 		if [ -z "$nc_bin" ]; then
 			printf 'nc not found for plain HTTP fallback\n' >"$err_f"
-			rm -f "$raw_f"
+			rm -f "$req_f" "$raw_f"
 			return 1
 		fi
-		write_http_request "$method" "$URL_PATH" "$URL_HOST_HDR" "$body" "$content_len" | \
-			"$nc_bin" "$URL_HOST" "$URL_PORT" >"$raw_f" 2>"$err_f" || trc=$?
+		http_run_with_timeout 30 "$nc_bin" "$URL_HOST" "$URL_PORT" <"$req_f" >"$raw_f" 2>"$err_f" || trc=$?
 	else
 		printf 'unsupported URL scheme: %s\n' "$URL_SCHEME" >"$err_f"
-		rm -f "$raw_f"
+		rm -f "$req_f" "$raw_f"
 		return 1
 	fi
+	rm -f "$req_f"
 
 	if [ ! -s "$raw_f" ]; then
 		rm -f "$raw_f"
@@ -818,6 +823,32 @@ openssl_http_request() {
 	drc=$?
 	rm -f "$raw_f"
 	return "$drc"
+}
+
+http_run_with_timeout() {
+	sec="$1"
+	shift
+	if command -v timeout >/dev/null 2>&1; then
+		timeout "$sec" "$@"
+		return $?
+	fi
+	"$@" &
+	ht_pid=$!
+	(
+		sleep "$sec" &
+		spid=$!
+		trap 'kill -KILL "$spid" 2>/dev/null; exit 0' TERM INT
+		wait "$spid" 2>/dev/null
+		kill -TERM "$ht_pid" 2>/dev/null || true
+		sleep 1
+		kill -KILL "$ht_pid" 2>/dev/null || true
+	) >/dev/null 2>&1 &
+	wd_pid=$!
+	wait "$ht_pid" 2>/dev/null
+	ht_rc=$?
+	kill -TERM "$wd_pid" 2>/dev/null || true
+	wait "$wd_pid" 2>/dev/null || true
+	return "$ht_rc"
 }
 
 http_request() {
@@ -851,14 +882,14 @@ http_request() {
 			;;
 		wget|/system/bin/wget)
 			if [ "$method" = "POST" ]; then
-				"$HTTP_CLIENT" -O "$out_f" \
+				http_run_with_timeout 30 "$HTTP_CLIENT" -O "$out_f" \
 					--header="User-Agent: $REQ_UA" \
 					--header="Referer: $REQ_REFERER" \
 					--header="Content-Type: application/json" \
 					--header="X-API-Key: $API_KEY" \
 					--post-data="$body" "$url" 2>"$err_f" || rc=$?
 			else
-				"$HTTP_CLIENT" -O "$out_f" \
+				http_run_with_timeout 30 "$HTTP_CLIENT" -O "$out_f" \
 					--header="User-Agent: $REQ_UA" \
 					--header="Referer: $REQ_REFERER" \
 					--header="X-API-Key: $API_KEY" "$url" 2>"$err_f" || rc=$?
@@ -866,9 +897,9 @@ http_request() {
 			;;
 		uclient-fetch)
 			if [ "$method" = "POST" ]; then
-				uclient-fetch -O "$out_f" --post-data="$body" "$url" 2>"$err_f" || rc=$?
+				http_run_with_timeout 30 uclient-fetch -O "$out_f" --post-data="$body" "$url" 2>"$err_f" || rc=$?
 			else
-				uclient-fetch -O "$out_f" "$url" 2>"$err_f" || rc=$?
+				http_run_with_timeout 30 uclient-fetch -O "$out_f" "$url" 2>"$err_f" || rc=$?
 			fi
 			;;
 		openssl|*/openssl)

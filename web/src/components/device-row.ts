@@ -1,4 +1,4 @@
-import type { DeviceDTO } from '../../../shared/types';
+import type { DeviceDTO, DeviceHealthSummaryDTO } from '../../../shared/types';
 import { icons } from '../icons';
 import { derivePollHealth, derivePollHealthSlots, formatCadence, groupPillsHtml, resolvePollThresholds, type PollHealth, type PollSchedule } from '../lib/poll-health';
 import { clampPercent, deviceGroupIds, deviceIps, esc, formatDate, formatDuration, formatMemory, formatRate, formatRelativeZh, getMemoryPercent, platformMeta } from '../utils';
@@ -89,25 +89,33 @@ export function renderDeviceRowHtml(
     selected: Set<string>;
     expandedIds: Set<string>;
     groupName: (gid?: string | null) => string;
+    histSummary?: DeviceHealthSummaryDTO;
+    histLabels?: string[];
   },
 ): string {
-  const { nowMs, sched, pollWinSec, hbWinSec, cadenceHint, visCols, devLabels, selected, expandedIds, groupName } = opts;
+  const { nowMs, sched, pollWinSec, hbWinSec, cadenceHint, visCols, devLabels, selected, expandedIds, groupName, histSummary, histLabels } = opts;
   const meta = platformMeta(d.platform);
   const subOs = [d.os_version || meta.label, d.arch].filter(Boolean).join(' · ');
   const health = derivePollHealth(d, nowMs, sched);
-  const slots = derivePollHealthSlots(d, 60, nowMs, pollWinSec, hbWinSec);
+  const slots = histSummary ? histSummary.slots : derivePollHealthSlots(d, 60, nowMs, pollWinSec, hbWinSec);
   const activeSlots = slots.filter((s) => s !== 'empty');
-  const availTxt = activeSlots.length
-    ? `${Math.round((activeSlots.filter((s) => s === 'ok').length / activeSlots.length) * 100)}%`
-    : '--';
+  const availTxt = histSummary
+    ? histSummary.uptime_pct !== null
+      ? `${histSummary.uptime_pct.toFixed(1)}%`
+      : '--'
+    : activeSlots.length
+      ? `${Math.round((activeSlots.filter((s) => s === 'ok').length / activeSlots.length) * 100)}%`
+      : '--';
+  const windowLbl = histSummary ? '近 1h' : `近 ${formatCadence(60 * pollWinSec)}`;
   const dots = uptimeDotsHtml(slots, {
     label: `${health.label}${cadenceHint ? ` · 调度 ${cadenceHint}` : ''} (${formatRelativeZh(d.last_seen)})`,
-    windowSec: pollWinSec,
+    windowSec: histSummary ? 300 : pollWinSec,
+    labels: histSummary ? histLabels : undefined,
   });
   const sDot = d.status === 'online' ? 'dot-ok dot-pulse' : d.status === 'busy' ? 'dot-warn dot-pulse' : 'dot-err';
   const sTxt = d.status === 'online' ? '在线' : d.status === 'busy' ? '执行中' : '离线';
   const healthCell = hStk(
-    `${hRb(`<span class="row gxs"><span class="dot ${sDot}"></span><span class="${health.textCls} t2xs">${sTxt}</span>${hMs(esc(formatRelativeZh(d.last_seen)), 't2xs num')}</span>${hMs(`近 ${esc(formatCadence(60 * pollWinSec))} · ${availTxt}`, 't2xs num')}`, 'gxs')}${dots}`,
+    `${hRb(`<span class="row gxs"><span class="dot ${sDot}"></span><span class="${health.textCls} t2xs">${sTxt}</span>${hMs(esc(formatRelativeZh(d.last_seen)), 't2xs num')}</span>${hMs(`${esc(windowLbl)} · ${availTxt}`, 't2xs num')}`, 'gxs')}${dots}`,
     'sxs',
   );
 

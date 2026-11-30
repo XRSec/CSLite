@@ -121,7 +121,11 @@ irm https://your-cslite-host/i.ps1 | iex
 
 ## Documentation Index
 
-- **Deployment Guide** (Node / Docker / Cloudflare Workers + D1 / Tencent Cloud SCF + CDN / Multi-Platform Agents): [`docs/deploy.md`](./deploy.md)
+- **Deployment & Security Guides**:
+  - Full Deployment Overview (Node / Docker / Multi-Platform Agents): [`docs/deploy.md`](./deploy.md)
+  - **Cloudflare Workers + D1 Guide** (Fork import vs Local Clone + split-routing CDN): [`docs/deploy-workers.md`](./deploy-workers.md)
+  - **Tencent Cloud SCF + CDN Guide** (Fork vs Local zip packaging + origin-secret): [`docs/deploy-scf.md`](./deploy-scf.md)
+  - **Security & Anti-Scanning Rules** (Cloudflare WAF / Tencent CDN / App hardening): [`docs/security-hardening.md`](./security-hardening.md)
 - **Server Architecture & Schema**:
   - [`docs/server/overview.md`](./server/overview.md)
   - [`docs/server/data-models.md`](./server/data-models.md)
