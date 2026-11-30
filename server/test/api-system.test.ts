@@ -712,4 +712,34 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     expect(reset.body.data.allow_registration).toBe(true);
     expect(reset.body.data.allow_registration_source).toBe('env');
   });
+
+  it('serves UI routes with ETag and returns 304 Not Modified when If-None-Match matches', async () => {
+    const { app } = await setupTestApp();
+
+    const first = await app.request('/');
+    expect(first.status).toBe(200);
+    const etag = first.headers.get('etag');
+    expect(etag).toMatch(/^"[0-9a-f]+-[0-9a-f]+"$/);
+    expect(first.headers.get('cache-control')).toBe('public, max-age=300');
+    expect((await first.text()).length).toBeGreaterThan(0);
+
+    const conditionalRoot = await app.request('/', {
+      headers: { 'If-None-Match': etag! },
+    });
+    expect(conditionalRoot.status).toBe(304);
+    expect(conditionalRoot.headers.get('etag')).toBe(etag);
+    expect(conditionalRoot.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(await conditionalRoot.text()).toBe('');
+
+    const conditionalSpa = await app.request('/devices', {
+      headers: { 'If-None-Match': `W/${etag}` },
+    });
+    expect(conditionalSpa.status).toBe(304);
+
+    const mismatched = await app.request('/index.html', {
+      headers: { 'If-None-Match': '"stale-etag"' },
+    });
+    expect(mismatched.status).toBe(200);
+    expect(mismatched.headers.get('etag')).toBe(etag);
+  });
 });

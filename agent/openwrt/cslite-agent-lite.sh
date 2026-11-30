@@ -832,8 +832,10 @@ http_run_with_timeout() {
 		timeout "$sec" "$@"
 		return $?
 	fi
-	"$@" <&0 &
+	exec 3<&0
+	"$@" <&3 3<&- &
 	ht_pid=$!
+	exec 3<&-
 	(
 		sleep "$sec" &
 		spid=$!

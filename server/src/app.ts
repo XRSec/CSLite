@@ -27,6 +27,32 @@ import { UI_HTML } from './ui-bundle';
 
 export { buildConfig, type AppConfig, type RuntimeKind };
 
+const UI_CACHE_CONTROL = 'public, max-age=300';
+
+/** Computes a deterministic quoted ETag for static text without Node-only crypto APIs. */
+function computeStaticEtag(content: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < content.length; i++) {
+    const code = content.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ code, 0x85ebca6b) >>> 0;
+  }
+  return `"${content.length.toString(16)}-${h1.toString(16)}${h2.toString(16)}"`;
+}
+
+const UI_ETAG = computeStaticEtag(UI_HTML);
+
+function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (trimmed === '*') return true;
+  return trimmed.split(',').some((candidate) => {
+    const token = candidate.trim().replace(/^W\//i, '');
+    return token === etag;
+  });
+}
+
 /**
  * Creates the portable Web-Standards Hono application.
  * Zero Node-only or MySQL imports are permitted here so Cloudflare Workers bundle cleanly.
@@ -80,8 +106,16 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
     return fail(c, ErrorCode.NOT_FOUND, 'API endpoint not found', 404);
   });
 
-  const serveUi = (c: Context<AppEnv>) =>
-    c.html(UI_HTML, 200, { 'Cache-Control': 'public, max-age=300' });
+  const serveUi = (c: Context<AppEnv>) => {
+    const headers = {
+      'Cache-Control': UI_CACHE_CONTROL,
+      ETag: UI_ETAG,
+    };
+    if (matchesIfNoneMatch(c.req.header('if-none-match'), UI_ETAG)) {
+      return c.body(null, 304, headers);
+    }
+    return c.html(UI_HTML, 200, headers);
+  };
 
   app.get('/', serveUi);
   app.get('/index.html', serveUi);
@@ -127,7 +161,7 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
     if (c.req.path.startsWith('/api/')) {
       return fail(c, ErrorCode.NOT_FOUND, 'Not found', 404);
     }
-    return c.html(UI_HTML, 200, { 'Cache-Control': 'public, max-age=300' });
+    return serveUi(c);
   });
 
   return app;
