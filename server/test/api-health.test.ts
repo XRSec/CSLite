@@ -602,7 +602,7 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
       const dev = await reqJson<{ id: string; api_key: string }>(app, '/api/devices', {
         method: 'POST',
         headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'go-node', platform: 'linux' }),
+        body: JSON.stringify({ name: 'rust-node', platform: 'linux' }),
       });
       const reg = await reqJson<{ agent_id: string }>(app, '/api/agent/register', {
         method: 'POST',
@@ -610,10 +610,10 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
         body: JSON.stringify({
           api_key: dev.body.data.api_key,
           device_id: dev.body.data.id,
-          name: 'go-node',
+          name: 'rust-node',
           platform: 'linux',
           arch: 'amd64',
-          version: 'v1.2.1',
+          version: 'v1.2.3',
         }),
       });
       const agentId = reg.body.data.agent_id;
@@ -662,7 +662,7 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
     const newLogDev = await reqJson<{ id: string }>(app, '/api/devices', {
       method: 'POST',
       headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'new-go', platform: 'linux' }),
+      body: JSON.stringify({ name: 'new-rust', platform: 'linux' }),
     });
 
     const nowMs = Date.now();
@@ -675,7 +675,7 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
       newLogDev.body.data.id,
     ]);
 
-    // old-lite has logs across the entire 1h window; new-go only has a log in the latest 5m bucket
+    // old-lite has logs across the entire 1h window; new-rust only has a log in the latest 5m bucket
     for (let i = 0; i < 12; i++) {
       await driver.run(
         'INSERT INTO device_logs (id, device_id, type, timestamp, message, metadata_json) VALUES (?, ?, ?, ?, ?, NULL)',
@@ -717,7 +717,7 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
     const dev = await reqJson<{ id: string; api_key: string }>(app, '/api/devices', {
       method: 'POST',
       headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'existing-go', platform: 'linux' }),
+      body: JSON.stringify({ name: 'existing-rust', platform: 'linux' }),
     });
     const reg = await reqJson<{ agent_id: string }>(app, '/api/agent/register', {
       method: 'POST',
@@ -725,10 +725,10 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
       body: JSON.stringify({
         api_key: dev.body.data.api_key,
         device_id: dev.body.data.id,
-        name: 'existing-go',
+        name: 'existing-rust',
         platform: 'linux',
         arch: 'amd64',
-        version: 'v1.2.0',
+        version: 'v1.2.3',
       }),
     });
     const nowIso = new Date().toISOString();

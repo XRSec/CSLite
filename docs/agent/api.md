@@ -1,6 +1,6 @@
 # Agent 通信协议
 
-> **路由前缀**: `/api/agent`（[服务端：`server/src/routes/agent.ts`](../../server/src/routes/agent.ts)、[Go 客户端：`agent/internal/client/client.go`](../../agent/internal/client/client.go)）
+> **路由前缀**: `/api/agent`（[服务端：`server/src/routes/agent.ts`](../../server/src/routes/agent.ts)、[Rust 客户端：`agent-rs/src/client.rs`](../../agent-rs/src/client.rs)）
 
 ---
 
@@ -210,6 +210,6 @@
 
 ## Agent 运行与自愈特性
 
-- **快轮询突发（Fast-Poll Burst）**：Go Agent 与 `cslite-agent-lite` 在执行完一次任务后自动进入 15 秒的 `1s` 短周期轮询窗口，提升交互式控制台连续下发响应速度。
-- **指数退避上报重试**：Go Agent 在遇到网络抖动或服务端 `5xx`/`429` 时自动按 `0.5s -> 1s -> 2s -> 4s` 指数退避重试（Lite 版按 `1s -> 2s -> 4s` 重试），对确定性 `4xx` 业务错误快速失败。
+- **快轮询突发（Fast-Poll Burst）**：Rust Agent 与 `cslite-agent-lite` 在执行完一次任务后自动进入 15 秒的 `1s` 短周期轮询窗口，提升交互式控制台连续下发响应速度。
+- **指数退避上报重试**：Rust Agent 在遇到网络抖动或服务端 `5xx`/`429` 时自动按 `0.5s -> 1s -> 2s -> 4s` 指数退避重试（Lite 版按 `1s -> 2s -> 4s` 重试），对确定性 `4xx` 业务错误快速失败。
 - **多端安装与部署**：详见 [`docs/deploy.md`](../deploy.md#4-跨平台-agent-部署)。

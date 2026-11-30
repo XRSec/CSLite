@@ -49,8 +49,8 @@ CSLite 面向资源受限设备与无服务器（Serverless）场景打造：零
   - **主机管理列表与健康时间轴**：支持右上角自定义表头列（默认精简为 `主机` / `轮询健康值` / `操作`），满宽 60 格轮询健康脉搏条，概览与节点详情页支持小时 / 天（`1h / 24h / 7d / 30d`）健康趋势切换，点击整行零闪烁展开详情抽屉，IPv4/IPv6 点击直接复制，并支持多 IP 弹窗检索与一键复制（单机最高 128 个接口 IP）。
   - **在线终端与批量执行**：支持实时命令轮询、多标签历史回溯、平台快捷指令、多主机/多分组并发下发及逐行 **Output Diff** 对比。
   - **调度、日志与自动清理**：支持立即指令（`immediate`）、一次性预约（`once`）与时区感知 Cron 周期任务；日志中心支持整行点击预览、分页大小切换（`10 / 25 / 50 / 100`）、节流心跳健康记录以及可配置的日志保留期与手动清理。
-- **跨平台轻量探针（`agent/`）**
-  - **统一单点版本管理（`agent/VERSION`）**：通过 `web/build.mjs`、Go `//go:embed VERSION` 与发布流水线，自动保持 Go 二进制、OpenWrt POSIX Lite 脚本（`/agent-lite.sh`）、Windows PowerShell Lite 脚本（`/agent-lite.ps1`）及 `.ipk` 包版本一致（`v1.2.3`）。
+- **跨平台轻量探针（`agent-rs/` 与 `agent/`）**
+  - **统一单点版本管理（`agent/VERSION`）**：通过 `web/build.mjs` 与发布流水线，自动保持 Rust 原生二进制（`agent-rs/`）、OpenWrt POSIX Lite 脚本（`/agent-lite.sh`）、Windows PowerShell Lite 脚本（`/agent-lite.ps1`）及 `.ipk` 包版本一致（`v1.2.3`）。
   - **原生服务守护**：支持 Linux `systemd`（系统级与 `--user`）、Alpine `OpenRC`、OpenWrt `procd` + UCI、macOS `launchd`、Windows Service SCM 以及 Android 启动挂钩。
   - **服务端托管安装与平滑自升级**：提供 `/i`、`/i.ps1`、`/ia`、`/u`、`/u.ps1`、`/agent-lite.sh`、`/agent-lite.ps1` 零库脚本路由；兼容 OpenWrt BusyBox（`curl -> uclient-fetch -> wget -> openssl s_client` 顺序回退）及无 `nohup` 下的 `HUP`/`TERM` 防断自升级重启。
 
@@ -61,12 +61,12 @@ CSLite 面向资源受限设备与无服务器（Serverless）场景打造：零
 ### 1. 环境准备
 
 - **Node.js `>= 22.5`**（使用内置 `node:sqlite` 驱动）
-- **Go `>= 1.24`**（编译或交叉编译 Go Agent 二进制时需要）
+- **Rust 工具链（`cargo` / `rustc`）**（仅本地编译或交叉编译 `agent-rs` 二进制时需要）
 
 ### 2. 本地启动服务端
 
 ```bash
-# 安装 Node 依赖与 Go 模块
+# 安装 Node 依赖
 make install
 
 # 构建单文件前端并以开发热重载模式启动 Node 服务（默认 SQLite: ./data/cslite.db）
@@ -167,10 +167,11 @@ irm https://your-cslite-host/i.ps1 | iex
 │   ├── build.mjs              # esbuild 构建与模块化探针脚本拼装器
 │   ├── src/                   # 路由、API 客户端、组件与视图
 │   └── test/                  # 前端构建与组件单元测试
-├── agent/                     # 跨平台 Go Agent、OpenWrt 与模块化安装/升级脚本
-│   ├── VERSION                # 统一版本真源（同步 Go / Shell / PS1 / IPK）
-│   ├── main.go                # CLI 入口（run/install/uninstall/start/stop/restart/status/exec）
-│   ├── internal/              # client / config / core / exec / metrics / protocol / service / state
+├── agent-rs/                  # 跨平台 Rust Agent 与守护进程（cslite-agent / cslite-daemon）
+│   ├── Cargo.toml             # Rust 工程配置（支持无 TLS 的小体积特性）
+│   └── src/                   # Agent 核心、守护回滚逻辑、指标采集与通信客户端
+├── agent/                     # 版本真源、OpenWrt 与模块化安装/升级脚本
+│   ├── VERSION                # 统一版本真源（同步 Rust / Shell / PS1 / IPK）
 │   ├── openwrt/               # procd init、UCI 配置、模块化 lite/ 源码与 build-ipk.sh
 │   └── scripts/               # 模块化 install/、upgrade/、upgrade.ps1 与 cslite-agent-lite.ps1
 ├── deploy/                    # 部署打包配置

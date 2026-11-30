@@ -14,7 +14,7 @@
 
 - **首次上线即改密**：通过 `CSLITE_ADMIN_PASSWORD` 指定强密码，或在登录后前往 Web UI **Settings & Access** 修改默认 `admin` 密码。
 - **按设备/用途拆分 API Key**：利用 **Keys & Users** 或设备创建弹窗签发独立命名的 `ak_live_*` 密钥，发生泄漏时可随时吊销单个 Key 而不影响其他节点。
-- **OpenWrt 资源保护**：4MB/8MB Flash 路由器推荐使用 `cslite-agent-lite`（BusyBox `/bin/sh`）与 `.ipk` 精简包；命令输出在 Lite 端会安全截断至 64 KiB（Go Agent 端截断至 200 KiB，服务端上限 256 KiB），避免耗尽路由器 RAM/Flash。
+- **OpenWrt 资源保护**：4MB/8MB Flash 路由器推荐使用 `cslite-agent-lite`（BusyBox `/bin/sh`）与 `.ipk` 精简包；命令输出在 Lite 端会安全截断至 64 KiB（Rust Agent 端截断至 200 KiB，服务端上限 256 KiB），避免耗尽路由器 RAM/Flash。
 
 ---
 

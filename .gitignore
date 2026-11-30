@@ -49,7 +49,7 @@ coverage/
 mysql_data/
 server_files/
 
-# Go build outputs
+# Agent build outputs
 server/cslite-server
 agent/cslite-agent
 agent/cslite-agent*

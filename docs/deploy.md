@@ -349,7 +349,7 @@ cslite-agent install \
 
 #### 方案 B：极简 BusyBox Shell 版（`cslite-agent-lite`，适配 4MB/8MB Flash）
 
-零 Go 二进制依赖，纯 POSIX `/bin/sh` + `uclient-fetch`/`wget`/`curl` + `jsonfilter`/`awk`：
+零原生二进制依赖，纯 POSIX `/bin/sh` + `uclient-fetch`/`wget`/`curl` + `jsonfilter`/`awk`：
 
 ```bash
 # 使用安装脚本（--lite 模式）

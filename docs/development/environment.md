@@ -1,7 +1,7 @@
 # 环境配置
 
 > **适用版本**: v4.0.0  
-> **配置源码**: [`server/src/config.ts`](../../server/src/config.ts)、[`server/src/entry-node.ts`](../../server/src/entry-node.ts)、[`server/src/entry-worker.ts`](../../server/src/entry-worker.ts)、[`server/src/entry-scf.ts`](../../server/src/entry-scf.ts)、[`agent/internal/config/config.go`](../../agent/internal/config/config.go)
+> **配置源码**: [`server/src/config.ts`](../../server/src/config.ts)、[`server/src/entry-node.ts`](../../server/src/entry-node.ts)、[`server/src/entry-worker.ts`](../../server/src/entry-worker.ts)、[`server/src/entry-scf.ts`](../../server/src/entry-scf.ts)、[`agent-rs/src/config.rs`](../../agent-rs/src/config.rs)
 
 ---
 

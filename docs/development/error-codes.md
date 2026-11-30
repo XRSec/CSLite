@@ -85,7 +85,7 @@ if (payload.code !== ErrorCode.OK || !res.ok) {
 
 ### Agent 侧对 `40010` 的自愈行为
 
-当 `/api/agent/heartbeat` 或 `/api/agent/commands` 返回 `code = 40010`（`DEVICE_NOT_FOUND`，例如设备在控制台被删除）时，Go Agent 与 `cslite-agent-lite.sh` 会自动清理本地 `state.json` 并调用 `POST /api/agent/register` 重新注册。
+当 `/api/agent/heartbeat` 或 `/api/agent/commands` 返回 `code = 40010`（`DEVICE_NOT_FOUND`，例如设备在控制台被删除）时，Rust Agent 与 `cslite-agent-lite.sh` 会自动清理本地 `state.json` 并调用 `POST /api/agent/register` 重新注册。
 
 ---
 

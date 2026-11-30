@@ -17,12 +17,12 @@
   - `web/build.mjs` 通过 `esbuild` 打包为单一内嵌 HTML（`web/dist/index.html` 与 `server/src/ui-bundle.ts`）
   - Overview 仪表盘、Fleet 设备池、Multi-Host Console（多机并行执行 + 逐行 Output Diff 对比）、Groups、Tasks & Cron、Logs & Audit（含日志下载）、Settings & Access（API Key 与用户管理）、多平台安装弹窗与深浅色主题切换
 - **跨平台 Agent 与 OpenWrt 生态**：
-  - Go 静态编译单二进制，支持 Linux `systemd`、OpenWrt `procd`、macOS `launchd` 与 Windows Service SCM
+  - Rust 原生编译单二进制（`cslite-agent` / `cslite-daemon`），支持 Linux `systemd`、OpenWrt `procd`、macOS `launchd` 与 Windows Service SCM
   - 完整 CLI（`run` / `install` / `uninstall` / `start` / `stop` / `restart` / `status` / `config` / `exec` / `version`）
   - OpenWrt 极简 BusyBox Shell 版（`cslite-agent-lite.sh`）、`frpc` 风格 `init.d` + UCI 配置、`.ipk` 打包脚本与 `install.sh` / `install.ps1`
 - **自动化测试覆盖**：
-  - Vitest 覆盖前端构建/逻辑、SQLite/Turso/SCF 适配器、API 全流程与并发防重（25 个测试用例）
-  - `go vet` 与 `go test -race` 覆盖 Agent 核心、配置、指标、执行器、状态与服务渲染
+  - Vitest 覆盖前端构建/逻辑、SQLite/Turso/SCF 适配器、API 全流程与并发防重
+  - `cargo test` 覆盖 Rust Agent 核心、配置、指标、执行器、守护回滚与 HTTP 协议
 
 ## TODO（后续增强）
 

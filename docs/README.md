@@ -49,8 +49,8 @@ CSLite is built for resource-constrained nodes and serverless environments — z
   - **Fleet Host List & Health Timeline**: Customizable table columns (`Host`, `Poll Health`, `IP`, `Groups`, `Resource Load`), full-width 60-slot passive poll health matrix, zero-flicker inline expandable detail drawers, Hour/Day (`1h / 24h / 7d / 30d`) health timelines on Overview & Host Detail, click-to-copy IPv4/IPv6 addresses, and searchable multi-IP modal (up to 128 interface IPs per host).
   - **Online Terminal & Multi-Host Console**: Real-time command polling, multi-tab interactive command history, preset OS shortcuts, concurrent device/group targeting, and line-by-line **Output Diff**.
   - **Scheduling, Logs & System Retention**: `immediate`, `once`, and 5-field timezone-aware `cron` schedules; centralized Logs Center with click-to-preview rows, page size selector (`10 / 25 / 50 / 100`), throttled `heartbeat` telemetry logs, and configurable log retention + one-click cleanup.
-- **Cross-Platform Agents (`agent/`)**
-  - **Unified Single Version Source (`agent/VERSION`)**: Build and release workflows automatically keep the Go static binary (`//go:embed VERSION` + `-ldflags`), OpenWrt POSIX Lite script (`/agent-lite.sh`), PowerShell Lite script (`/agent-lite.ps1`), and `.ipk` package synchronized (`v1.2.3`).
+- **Cross-Platform Agents (`agent-rs/` & `agent/`)**
+  - **Unified Single Version Source (`agent/VERSION`)**: Build and release workflows automatically keep the Rust static binary (`agent-rs/`), OpenWrt POSIX Lite script (`/agent-lite.sh`), PowerShell Lite script (`/agent-lite.ps1`), and `.ipk` package synchronized (`v1.2.3`).
   - **Service Integration**: Native management via `systemd` (`--user` or system), OpenWrt `procd` + UCI, OpenRC (Alpine), macOS `launchd`, Windows Service SCM, and Android Termux/root hooks.
   - **Server-Hosted Install & Self-Upgrade**: Zero-DB cached script routes (`/i`, `/i.ps1`, `/ia`, `/u`, `/u.ps1`, `/agent-lite.sh`, `/agent-lite.ps1`) with OpenWrt BusyBox fallback (`curl -> uclient-fetch -> wget -> openssl s_client`) and `HUP`/`TERM`-safe background self-upgrade.
 
@@ -61,12 +61,12 @@ CSLite is built for resource-constrained nodes and serverless environments — z
 ### Prerequisites
 
 - **Node.js `>= 22.5`** (uses built-in `node:sqlite`)
-- **Go `>= 1.24`** (for building or cross-compiling the Go agent binary)
+- **Rust toolchain (`cargo` / `rustc`)** (only needed when building `agent-rs` binaries locally)
 
 ### Start the Server Locally
 
 ```bash
-# 1. Install Node dependencies and Go modules
+# 1. Install Node dependencies
 make install
 
 # 2. Build single-file Web UI and start Node dev server (SQLite: ./data/cslite.db)
@@ -167,10 +167,11 @@ irm https://your-cslite-host/i.ps1 | iex
 │   ├── build.mjs              # esbuild bundler & modular agent script assembler
 │   ├── src/                   # Router, API client, components & views
 │   └── test/                  # Web build & component unit tests
-├── agent/                     # Cross-platform Go agent, OpenWrt & modular scripts
-│   ├── VERSION                # Single version source synced across Go, Shell, PS1 & IPK
-│   ├── main.go                # CLI entry (run/install/uninstall/start/stop/restart/status/exec)
-│   ├── internal/              # client / config / core / exec / metrics / protocol / service / state
+├── agent-rs/                  # Cross-platform Rust agent & daemon (cslite-agent / cslite-daemon)
+│   ├── Cargo.toml             # Rust workspace & optional reqwest-tls feature
+│   └── src/                   # Core agent runtime, daemon supervisor & metrics
+├── agent/                     # Agent version source, OpenWrt & modular scripts
+│   ├── VERSION                # Single version source synced across Rust, Shell, PS1 & IPK
 │   ├── openwrt/               # procd init, UCI config, modular lite/ sources & build-ipk.sh
 │   └── scripts/               # Modular install/, upgrade/, upgrade.ps1 & cslite-agent-lite.ps1
 ├── deploy/                    # Container & SCF packaging
