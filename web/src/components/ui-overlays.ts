@@ -212,27 +212,20 @@ export function initHoverTips(): void {
     tip.style.visibility = '';
   };
 
-  document.addEventListener('mouseover', (ev) => {
+  const onEnter = (ev: Event) => {
     const trig = (ev.target as Element | null)?.closest<HTMLElement>('[data-hover-tip]');
     if (trig) show(trig);
-  });
-  document.addEventListener('mouseout', (ev) => {
+  };
+  const onLeave = (ev: Event) => {
     if (!activeEl) return;
-    const next = ev.relatedTarget as Node | null;
+    const next = (ev as MouseEvent | FocusEvent).relatedTarget as Node | null;
     if (next && activeEl.contains(next)) return;
-    const leavingTrig = (ev.target as Element | null)?.closest<HTMLElement>('[data-hover-tip]');
-    if (leavingTrig === activeEl) hide();
-  });
-  document.addEventListener('focusin', (ev) => {
-    const trig = (ev.target as Element | null)?.closest<HTMLElement>('[data-hover-tip]');
-    if (trig) show(trig);
-  });
-  document.addEventListener('focusout', (ev) => {
-    if (!activeEl) return;
-    const next = ev.relatedTarget as Node | null;
-    if (next && activeEl.contains(next)) return;
-    hide();
-  });
+    if (ev.type === 'focusout' || (ev.target as Element | null)?.closest<HTMLElement>('[data-hover-tip]') === activeEl) hide();
+  };
+  document.addEventListener('mouseover', onEnter);
+  document.addEventListener('focusin', onEnter);
+  document.addEventListener('mouseout', onLeave);
+  document.addEventListener('focusout', onLeave);
   document.addEventListener('click', (ev) => {
     const trig = (ev.target as Element | null)?.closest<HTMLElement>('[data-hover-tip]');
     if (!trig) {

@@ -12,8 +12,10 @@ import {
   createRef,
   loadCachedHealthHistory,
   loadFleetSnapshot,
+  loadViewCache,
   mergeFleetSnapshot,
   saveCachedHealthHistory,
+  saveViewCache,
 } from '../src/lib/fleet-cache';
 import { derivePollHealth, derivePollHealthSlots } from '../src/views/devices';
 import {
@@ -731,25 +733,21 @@ describe('web/src/utils', () => {
     });
     expect(miss.missingIds).toBe(true);
 
-    // Health history cache scoped by userId
+    // Health & view caches scoped by userId
     saveCachedHealthHistory(1, 'dash:1h:UTC', {
-      range: '1h',
-      granularity: '5m',
-      bucket_seconds: 30,
-      timezone: 'UTC',
-      heartbeat_interval: 300,
-      poll_interval: 60,
-      generated_at: '2026-11-30T10:03:00Z',
-      overall_uptime_pct: 100,
-      buckets: [],
-      devices: [],
+      range: '1h', granularity: '5m', bucket_seconds: 30, timezone: 'UTC',
+      heartbeat_interval: 300, poll_interval: 60, generated_at: '2026-11-30T10:03:00Z',
+      overall_uptime_pct: 100, buckets: [], devices: [],
     });
     expect(loadCachedHealthHistory(1, 'dash:1h:UTC')?.overall_uptime_pct).toBe(100);
     expect(loadCachedHealthHistory(2, 'dash:1h:UTC')).toBeNull();
-
+    saveViewCache(1, 'logs:terminal:::25', { total: 1, logs: [{ result_id: 'res_1' }] });
+    expect(loadViewCache<{ total: number }>(1, 'logs:terminal:::25')?.total).toBe(1);
+    expect(loadViewCache<{ total: number }>(2, 'logs:terminal:::25')).toBeNull();
     clearFleetCache();
     expect(loadFleetSnapshot(1).devices).toEqual([]);
     expect(loadCachedHealthHistory(1, 'dash:1h:UTC')).toBeNull();
+    expect(loadViewCache(1, 'logs:terminal:::25')).toBeNull();
   });
 });
 

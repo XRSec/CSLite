@@ -165,6 +165,16 @@ function Download-Resource {
     }
 }
 
+function Format-EnvValue {
+    param([string]$Val)
+    if ($null -eq $Val) { return '""' }
+    if ($Val -eq "" -or $Val -match '[\s"''\\#\$]') {
+        $escaped = $Val.Replace('\', '\\').Replace('"', '\"')
+        return "`"$escaped`""
+    }
+    return $Val
+}
+
 function Write-AgentConfig {
     param([string]$ConfigPath)
     $dir = Split-Path -Parent $ConfigPath
@@ -173,19 +183,19 @@ function Write-AgentConfig {
     }
     $pInt = if ($PollInterval -gt 0) { $PollInterval } else { 5 }
     $hInt = if ($HeartbeatInterval -gt 0) { $HeartbeatInterval } else { 60 }
-    $cfgObj = [ordered]@{
-        server             = $Server
-        api_key            = $Key
-        name               = $Name
-        device_id          = $DeviceId
-        poll_interval      = $pInt
-        heartbeat_interval = $hInt
-        log_level          = "info"
-    }
-    $json = ($cfgObj | ConvertTo-Json -Depth 4) + "`n"
+    $lines = @(
+        "CSLITE_SERVER=$(Format-EnvValue $Server)"
+        "CSLITE_API_KEY=$(Format-EnvValue $Key)"
+        "CSLITE_NAME=$(Format-EnvValue $Name)"
+        "CSLITE_DEVICE_ID=$(Format-EnvValue $DeviceId)"
+        "CSLITE_POLL_INTERVAL=$pInt"
+        "CSLITE_HEARTBEAT_INTERVAL=$hInt"
+        "CSLITE_LOG_LEVEL=info"
+    )
+    $content = ($lines -join "`n") + "`n"
     $tmp = "$ConfigPath.tmp.$PID"
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($tmp, $json, $utf8NoBom)
+    [System.IO.File]::WriteAllText($tmp, $content, $utf8NoBom)
     Move-Item -LiteralPath $tmp -Destination $ConfigPath -Force
 }
 
@@ -275,7 +285,7 @@ if (-not [string]::IsNullOrWhiteSpace($env:CSLITE_CONFIG_DIR)) {
 
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 New-Item -ItemType Directory -Force -Path $configDir | Out-Null
-$configPath = Join-Path $configDir "config.json"
+$configPath = Join-Path $configDir "config.env"
 $binPath = Join-Path $installDir "cslite-agent.exe"
 $litePath = Join-Path $installDir "cslite-agent-lite.ps1"
 

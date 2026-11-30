@@ -9,7 +9,7 @@ use crate::json::{parse_json, JsonValue};
 use crate::protocol::{
     decode_heartbeat, decode_poll_commands, decode_register, HeartbeatRequest, HeartbeatResponse,
     PollCommandsRequest, PollCommandsResponse, RegisterRequest, RegisterResponse, ResultRequest,
-    CODE_DEVICE_NOT_FOUND, CODE_INTERNAL_ERROR, CODE_OK,
+    UpgradeStatusRequest, CODE_DEVICE_NOT_FOUND, CODE_INTERNAL_ERROR, CODE_OK,
 };
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -185,6 +185,12 @@ impl Client {
         }))
     }
 
+    pub fn report_upgrade_status(&self, req: &UpgradeStatusRequest) -> Result<(), ApiError> {
+        let payload = req.to_json();
+        self.do_json("POST", "/agent/upgrade-status", Some(&payload))?;
+        Ok(())
+    }
+
     fn do_json(&self, method: &str, path: &str, body: Option<&str>) -> Result<JsonValue, ApiError> {
         let url = format!("{}{}", self.base_url, path);
         let mut req = self
@@ -281,27 +287,54 @@ fn read_bounded(resp: ureq::Response, limit: usize) -> Result<String, String> {
 
 /// Downloads a binary URL directly to `dest` atomically (used by cslite-daemon upgrades).
 pub fn download_file(url: &str, dest: &Path, user_agent: &str) -> Result<u64, String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let tmp = dest.with_extension(format!("dl.{}", std::process::id()));
+    if let Some(local_src) = url.strip_prefix("file://") {
+        let bytes = fs::copy(local_src, &tmp).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("copy {local_src}: {e}")
+        })?;
+        if bytes == 0 {
+            let _ = fs::remove_file(&tmp);
+            return Err("downloaded file is empty".into());
+        }
+        fs::rename(&tmp, dest).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("rename {}: {e}", dest.display())
+        })?;
+        return Ok(bytes);
+    }
     #[cfg(not(feature = "tls"))]
     if url.starts_with("https://") {
         return Err("cannot download https:// URL with no-tls build".into());
     }
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
+        .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(120))
         .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", user_agent)
-        .call()
-        .map_err(|e| format!("download {url}: {e}"))?;
+    let mut last_err = String::new();
+    let mut resp_opt = None;
+    for attempt in 0..2 {
+        match agent.get(url).set("User-Agent", user_agent).call() {
+            Ok(r) => {
+                resp_opt = Some(r);
+                break;
+            }
+            Err(e) => {
+                last_err = format!("download {url}: {e}");
+                if attempt == 0 {
+                    thread::sleep(Duration::from_secs(1));
+                }
+            }
+        }
+    }
+    let resp = resp_opt.ok_or(last_err)?;
     let status = resp.status();
     if !(200..300).contains(&status) {
         return Err(format!("download {url}: HTTP {status}"));
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    }
-    let tmp = dest.with_extension(format!("dl.{}", std::process::id()));
     let mut reader = resp.into_reader().take(64 * 1024 * 1024);
     let mut out = fs::OpenOptions::new()
         .write(true)
@@ -325,4 +358,35 @@ pub fn download_file(url: &str, dest: &Path, user_agent: &str) -> Result<u64, St
         format!("rename {}: {e}", dest.display())
     })?;
     Ok(bytes)
+}
+
+/// Fetches a small UTF-8 text resource (such as `SHA256SUMS.txt`).
+pub fn fetch_text(url: &str, user_agent: &str, max_bytes: usize) -> Result<String, String> {
+    if let Some(local_src) = url.strip_prefix("file://") {
+        let raw = fs::read(local_src).map_err(|e| format!("read {local_src}: {e}"))?;
+        let slice = if raw.len() > max_bytes {
+            &raw[..max_bytes]
+        } else {
+            &raw
+        };
+        return Ok(String::from_utf8_lossy(slice).into_owned());
+    }
+    #[cfg(not(feature = "tls"))]
+    if url.starts_with("https://") {
+        return Err("cannot fetch https:// URL with no-tls build".into());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout_read(Duration::from_secs(15))
+        .build();
+    let resp = agent
+        .get(url)
+        .set("User-Agent", user_agent)
+        .call()
+        .map_err(|e| format!("fetch {url}: {e}"))?;
+    let status = resp.status();
+    if !(200..300).contains(&status) {
+        return Err(format!("fetch {url}: HTTP {status}"));
+    }
+    read_bounded(resp, max_bytes)
 }

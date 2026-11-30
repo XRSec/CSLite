@@ -1,14 +1,20 @@
 import { normalizeTimeZone } from './lib/timezone';
+import { BUNDLED_AGENT_VERSION } from './scripts-bundle';
 
 export type RuntimeKind = 'node' | 'cloudflare-worker' | 'scf';
 
 export interface AppConfig {
   runtime: RuntimeKind;
   version: string;
+  agentVersion: string;
+  githubToken?: string;
+  githubRepo: string;
   adminUsername: string;
   adminPassword: string;
   allowRegistration: boolean;
   envAllowRegistration?: boolean;
+  autoUpgrade: boolean;
+  envAutoUpgrade?: boolean;
   heartbeatInterval: number;
   envHeartbeatInterval?: number;
   pollInterval: number;
@@ -57,6 +63,7 @@ export function buildConfig(
   runtime: RuntimeKind,
 ): AppConfig {
   const envAllowRegistration = parseOptionalBool(env.CSLITE_ALLOW_REGISTRATION);
+  const envAutoUpgrade = parseOptionalBool(env.CSLITE_AUTO_UPGRADE);
   const envHeartbeatInterval = parseOptionalPositiveInt(env.CSLITE_HEARTBEAT_INTERVAL);
   const envPollInterval = parseOptionalPositiveInt(env.CSLITE_POLL_INTERVAL);
   const publicBaseUrl =
@@ -77,10 +84,15 @@ export function buildConfig(
   return {
     runtime,
     version: env.CSLITE_VERSION || '4.0.0',
+    agentVersion: env.CSLITE_AGENT_VERSION?.trim() || BUNDLED_AGENT_VERSION || 'v1.3.0',
+    githubToken: env.CSLITE_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || undefined,
+    githubRepo: env.CSLITE_GITHUB_REPO?.trim() || 'XRSec/Cslite',
     adminUsername: env.CSLITE_ADMIN_USERNAME || 'admin',
     adminPassword: env.CSLITE_ADMIN_PASSWORD || 'admin',
     allowRegistration: envAllowRegistration ?? true,
     envAllowRegistration,
+    autoUpgrade: envAutoUpgrade ?? true,
+    envAutoUpgrade,
     heartbeatInterval: envHeartbeatInterval ?? 60,
     envHeartbeatInterval,
     pollInterval: envPollInterval ?? 10,

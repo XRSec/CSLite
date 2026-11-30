@@ -22,6 +22,15 @@ export interface ResolvedRuntimeConfig {
   allowRegistrationSource: SettingSource;
   envAllowRegistration: boolean | null;
 
+  autoUpgrade: boolean;
+  autoUpgradeSource: SettingSource;
+  envAutoUpgrade: boolean | null;
+
+  githubToken: string | undefined;
+  githubTokenConfigured: boolean;
+  githubTokenSource: SettingSource;
+  envGithubTokenConfigured: boolean;
+
   heartbeatInterval: number;
   heartbeatIntervalSource: SettingSource;
   envHeartbeatInterval: number | null;
@@ -76,6 +85,13 @@ export function normalizeBooleanSetting(val: unknown): boolean | null {
   return null;
 }
 
+export function normalizeGithubToken(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > 512 || /\s/.test(trimmed)) return null;
+  return trimmed;
+}
+
 /**
  * Resolves all overridable runtime settings in a single query:
  * DB system_settings > environment variable > system default.
@@ -86,6 +102,9 @@ export async function resolveRuntimeConfig(
 ): Promise<ResolvedRuntimeConfig> {
   const envAllowReg =
     typeof config.envAllowRegistration === 'boolean' ? config.envAllowRegistration : null;
+  const envAutoUpgrade =
+    typeof config.envAutoUpgrade === 'boolean' ? config.envAutoUpgrade : null;
+  const envGithubToken = normalizeGithubToken(config.githubToken);
   const envHb = normalizeHeartbeatInterval(config.envHeartbeatInterval);
   const envPoll = normalizePollInterval(config.envPollInterval);
   const envTz = normalizeTimeZone(config.timezone) ?? null;
@@ -97,6 +116,8 @@ export async function resolveRuntimeConfig(
       : null;
 
   let setAllowReg: boolean | null = null;
+  let setAutoUpgrade: boolean | null = null;
+  let setGithubToken: string | null = null;
   let setHb: number | null = null;
   let setPoll: number | null = null;
   let setTz: string | null = null;
@@ -105,11 +126,15 @@ export async function resolveRuntimeConfig(
 
   try {
     const rows = await driver.all<{ key_name: string; value: string }>(
-      "SELECT key_name, value FROM system_settings WHERE key_name IN ('allow_registration', 'heartbeat_interval', 'poll_interval', 'timezone', 'log_retention_days', 'log_cleanup_last_run')",
+      "SELECT key_name, value FROM system_settings WHERE key_name IN ('allow_registration', 'auto_upgrade', 'github_token', 'heartbeat_interval', 'poll_interval', 'timezone', 'log_retention_days', 'log_cleanup_last_run')",
     );
     for (const r of rows) {
       if (r.key_name === 'allow_registration') {
         setAllowReg = normalizeBooleanSetting(r.value);
+      } else if (r.key_name === 'auto_upgrade') {
+        setAutoUpgrade = normalizeBooleanSetting(r.value);
+      } else if (r.key_name === 'github_token') {
+        setGithubToken = normalizeGithubToken(r.value);
       } else if (r.key_name === 'heartbeat_interval') {
         setHb = normalizeHeartbeatInterval(r.value);
       } else if (r.key_name === 'poll_interval') {
@@ -130,6 +155,16 @@ export async function resolveRuntimeConfig(
     setAllowReg !== null ? 'setting' : envAllowReg !== null ? 'env' : 'default';
   const allowRegistration =
     setAllowReg !== null ? setAllowReg : envAllowReg !== null ? envAllowReg : config.allowRegistration;
+
+  const autoUpgradeSource: SettingSource =
+    setAutoUpgrade !== null ? 'setting' : envAutoUpgrade !== null ? 'env' : 'default';
+  const autoUpgrade =
+    setAutoUpgrade !== null ? setAutoUpgrade : envAutoUpgrade !== null ? envAutoUpgrade : config.autoUpgrade;
+
+  const githubTokenSource: SettingSource = setGithubToken ? 'setting' : envGithubToken ? 'env' : 'default';
+  const githubToken = setGithubToken ?? envGithubToken ?? undefined;
+  const githubTokenConfigured = Boolean(githubToken);
+  const envGithubTokenConfigured = Boolean(envGithubToken);
 
   const heartbeatIntervalSource: SettingSource =
     setHb !== null ? 'setting' : envHb !== null ? 'env' : 'default';
@@ -165,6 +200,13 @@ export async function resolveRuntimeConfig(
     allowRegistration,
     allowRegistrationSource,
     envAllowRegistration: envAllowReg,
+    autoUpgrade,
+    autoUpgradeSource,
+    envAutoUpgrade,
+    githubToken,
+    githubTokenConfigured,
+    githubTokenSource,
+    envGithubTokenConfigured,
     heartbeatInterval,
     heartbeatIntervalSource,
     envHeartbeatInterval: envHb,

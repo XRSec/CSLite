@@ -110,14 +110,20 @@ export function createLogRoutes(): Hono<AppEnv> {
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const countRow = await driver.get<{ total: number }>(
-      `SELECT COUNT(*) AS total FROM execution_results er INNER JOIN commands c ON c.id = er.command_id LEFT JOIN devices d ON d.id = er.device_id ${whereSql}`,
-      params,
-    );
-    const rows = await driver.all<CommandLogRow>(
-      `SELECT er.id AS result_id, er.execution_id, er.command_id, c.name AS command_name, c.type AS command_type, c.content AS command_content, er.device_id, d.name AS device_name, er.status, er.exit_code, er.output, er.started_at, er.completed_at, er.created_at FROM execution_results er INNER JOIN commands c ON c.id = er.command_id LEFT JOIN devices d ON d.id = er.device_id ${whereSql} ORDER BY er.created_at DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
-    );
+    const countJoinSql =
+      user.role !== UserRole.ADMIN
+        ? 'INNER JOIN commands c ON c.id = er.command_id LEFT JOIN devices d ON d.id = er.device_id'
+        : 'INNER JOIN commands c ON c.id = er.command_id';
+    const [countRow, rows] = await Promise.all([
+      driver.get<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM execution_results er ${countJoinSql} ${whereSql}`,
+        params,
+      ),
+      driver.all<CommandLogRow>(
+        `SELECT er.id AS result_id, er.execution_id, er.command_id, c.name AS command_name, c.type AS command_type, SUBSTR(c.content, 1, 240) AS command_content, er.device_id, d.name AS device_name, er.status, er.exit_code, SUBSTR(er.output, 1, 500) AS output, er.started_at, er.completed_at, er.created_at FROM execution_results er INNER JOIN commands c ON c.id = er.command_id LEFT JOIN devices d ON d.id = er.device_id ${whereSql} ORDER BY er.created_at DESC LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      ),
+    ]);
 
     const logs: CommandLogDTO[] = rows.map((r) => ({
       result_id: r.result_id,
@@ -202,14 +208,16 @@ export function createLogRoutes(): Hono<AppEnv> {
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const countRow = await driver.get<{ total: number }>(
-      `SELECT COUNT(*) AS total FROM device_logs dl INNER JOIN devices d ON d.id = dl.device_id ${whereSql}`,
-      params,
-    );
-    const rows = await driver.all<DeviceLogRow>(
-      `SELECT dl.id, dl.device_id, dl.type, dl.timestamp, dl.message, dl.metadata_json FROM device_logs dl INNER JOIN devices d ON d.id = dl.device_id ${whereSql} ORDER BY dl.timestamp DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
-    );
+    const [countRow, rows] = await Promise.all([
+      driver.get<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM device_logs dl INNER JOIN devices d ON d.id = dl.device_id ${whereSql}`,
+        params,
+      ),
+      driver.all<DeviceLogRow>(
+        `SELECT dl.id, dl.device_id, dl.type, dl.timestamp, dl.message, dl.metadata_json FROM device_logs dl INNER JOIN devices d ON d.id = dl.device_id ${whereSql} ORDER BY dl.timestamp DESC LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      ),
+    ]);
 
     const logs: DeviceLogDTO[] = rows.map((r) => ({
       id: r.id,
@@ -248,14 +256,16 @@ export function createLogRoutes(): Hono<AppEnv> {
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const countRow = await driver.get<{ total: number }>(
-      `SELECT COUNT(*) AS total FROM audit_logs ${whereSql}`,
-      params,
-    );
-    const rows = await driver.all<AuditLogRow>(
-      `SELECT id, user_id, username, action, target_id, ip, detail, timestamp FROM audit_logs ${whereSql} ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
-    );
+    const [countRow, rows] = await Promise.all([
+      driver.get<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM audit_logs ${whereSql}`,
+        params,
+      ),
+      driver.all<AuditLogRow>(
+        `SELECT id, user_id, username, action, target_id, ip, detail, timestamp FROM audit_logs ${whereSql} ORDER BY timestamp DESC LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      ),
+    ]);
 
     const logs: AuditLogDTO[] = rows.map((r) => ({
       id: r.id,

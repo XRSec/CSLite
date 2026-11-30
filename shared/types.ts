@@ -503,6 +503,22 @@ export interface AgentResultResponse {
   logged: boolean;
 }
 
+export interface AgentUpgradeStatusRequest {
+  agent_id?: string;
+  device_id?: string;
+  api_key?: string;
+  version: string;
+  sha256?: string;
+  status: 'startup_failed' | 'download_failed' | 'verified';
+  hash_verified?: boolean;
+  reason?: string;
+}
+
+export interface AgentUpgradeStatusResponse {
+  status: 'recorded';
+  skipped: boolean;
+}
+
 // ============================================================================
 // Logs & System
 // ============================================================================
@@ -553,11 +569,18 @@ export interface LogListResponse<T> {
 
 export interface SystemInfoDTO {
   version: string;
+  agent_version?: string;
   runtime: 'node' | 'cloudflare-worker' | 'scf' | (string & {});
   db_dialect: 'sqlite' | 'mysql';
   allow_registration: boolean;
   allow_registration_source?: 'setting' | 'env' | 'default';
   env_allow_registration?: boolean | null;
+  auto_upgrade?: boolean;
+  auto_upgrade_source?: 'setting' | 'env' | 'default';
+  env_auto_upgrade?: boolean | null;
+  github_token_configured?: boolean;
+  github_token_source?: 'setting' | 'env' | 'default';
+  env_github_token_configured?: boolean;
   heartbeat_interval: number;
   heartbeat_interval_source?: 'setting' | 'env' | 'default';
   env_heartbeat_interval?: number | null;
@@ -580,6 +603,8 @@ export interface UpdateSystemSettingsRequest {
   heartbeat_interval?: number | null;
   poll_interval?: number | null;
   allow_registration?: boolean | null;
+  auto_upgrade?: boolean | null;
+  github_token?: string | null;
 }
 
 export interface SystemCleanupRequest {

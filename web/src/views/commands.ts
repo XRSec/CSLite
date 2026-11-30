@@ -37,6 +37,7 @@ import {
   val,
 } from '../components/ui';
 import { icons } from '../icons';
+import { loadFleetSnapshot, loadViewCache, saveViewCache } from '../lib/fleet-cache';
 import type { RouteContext } from '../router';
 import { openModal, state, toast } from '../state';
 import { cronLabel, esc, formatDate, formatElapsed, formatRelativeZh } from '../utils';
@@ -50,26 +51,46 @@ const CRON_PRESETS = [
 ];
 
 export async function renderCommands(ctx: RouteContext): Promise<void> {
-  let commands: CommandDTO[] = [];
-  let devices: DeviceDTO[] = [];
-  let groups: GroupDTO[] = [];
+  const uid = state.user?.id;
+  const snap = loadFleetSnapshot(uid);
+  const cachedCmds = loadViewCache<CommandDTO[]>(uid, 'cmds');
+  let commands: CommandDTO[] = cachedCmds ?? [];
+  let devices: DeviceDTO[] = snap.devices;
+  let groups: GroupDTO[] = snap.groups;
   let statusFilter = '';
   let typeFilter = '';
   let search = '';
+  let loading = cachedCmds === null;
+  let lastSig = cachedCmds ? JSON.stringify(cachedCmds) : '';
 
-  const load = async () => {
+  const load = async (silent = false) => {
     try {
       const [cmdRes, fleet] = await Promise.all([
         api.listCommands({ status: statusFilter || undefined, type: typeFilter || 'cron,once', per_page: 100 }),
-        api.fetchFleet().catch(() => ({ devices: [] as DeviceDTO[], groups: [] as GroupDTO[] })),
+        devices.length ? Promise.resolve(null) : api.fetchFleet().catch(() => null),
       ]);
       if (ctx.isStale()) return;
-      commands = cmdRes.commands ?? [];
-      devices = fleet.devices;
-      groups = fleet.groups;
-      paint();
+      const nextCmds = cmdRes.commands ?? [];
+      if (fleet) {
+        devices = fleet.devices;
+        groups = fleet.groups;
+      }
+      if (!statusFilter && !typeFilter) saveViewCache(uid, 'cmds', nextCmds);
+      const nextSig = JSON.stringify(nextCmds);
+      const wasLoading = loading;
+      loading = false;
+      if (wasLoading || nextSig !== lastSig) {
+        commands = nextCmds;
+        lastSig = nextSig;
+        paint();
+      }
     } catch (err) {
-      if (!ctx.isStale()) toast(err instanceof ApiError ? err.message : '加载任务列表失败', 'err');
+      if (ctx.isStale()) return;
+      if (loading) {
+        loading = false;
+        paint();
+      }
+      if (!silent) toast(err instanceof ApiError ? err.message : '加载任务列表失败', 'err');
     }
   };
 
@@ -129,7 +150,7 @@ export async function renderCommands(ctx: RouteContext): Promise<void> {
       `<div class="card card-tbl mt-3">${tableHtml(
         ['任务', '类型', '调度', '状态', '下次执行', '创建时间', hThTr()],
         rowsHtml,
-        '暂无匹配的定时任务。',
+        loading ? '正在加载定时任务…' : '暂无匹配的定时任务。',
         'tbl-r',
       )}</div>`;
 
@@ -320,8 +341,8 @@ export async function renderCommands(ctx: RouteContext): Promise<void> {
     });
   };
 
-  await load();
-  if (ctx.isStale()) return;
+  paint();
+  void load(cachedCmds !== null);
   const inspectId = ctx.query.get('inspect');
   if (inspectId) void openInspectModal(inspectId);
 }

@@ -6,6 +6,7 @@ import {
   type AgentPollCommandsRequest,
   type AgentRegisterRequest,
   type AgentResultRequest,
+  type AgentUpgradeStatusRequest,
   type CommandTask,
   type CommandType,
 } from '../../../shared/types';
@@ -17,6 +18,7 @@ import {
   type AgentDeviceRow,
   type PollTelemetry,
 } from '../lib/agent-sync';
+import { recordDeviceUpgradeStatus } from '../lib/auto-upgrade';
 import { maybeRunScheduledCleanup } from '../lib/cleanup';
 import { generateId } from '../lib/crypto';
 import {
@@ -97,7 +99,7 @@ async function handlePollCommands(
   const limit = Number.isFinite(limitNum) ? Math.max(1, Math.min(20, Math.floor(limitNum))) : 5;
 
   const agentRow = await driver.get<AgentDeviceRow>(
-    'SELECT a.id AS agent_id, a.device_id, d.owner_id, d.status AS device_status, d.last_seen AS device_last_seen, a.last_heartbeat, d.group_id, d.ip_address, d.agent_version, d.metrics_json, d.os_version, d.hostname FROM agents a INNER JOIN devices d ON d.id = a.device_id WHERE a.id = ? LIMIT 1',
+    'SELECT a.id AS agent_id, a.device_id, d.name AS device_name, d.platform, d.owner_id, d.status AS device_status, d.last_seen AS device_last_seen, a.last_heartbeat, d.group_id, d.ip_address, d.agent_version, d.metrics_json, d.os_version, d.hostname FROM agents a INNER JOIN devices d ON d.id = a.device_id WHERE a.id = ? LIMIT 1',
     [agentId],
   );
   if (!agentRow) {
@@ -397,7 +399,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
     }
 
     const row = await driver.get<AgentDeviceRow>(
-      'SELECT a.id AS agent_id, a.device_id, d.owner_id, d.status AS device_status, d.last_seen AS device_last_seen, a.last_heartbeat, d.group_id, d.ip_address, d.agent_version, d.metrics_json, d.os_version, d.hostname FROM agents a INNER JOIN devices d ON d.id = a.device_id WHERE a.id = ? LIMIT 1',
+      'SELECT a.id AS agent_id, a.device_id, d.name AS device_name, d.platform, d.owner_id, d.status AS device_status, d.last_seen AS device_last_seen, a.last_heartbeat, d.group_id, d.ip_address, d.agent_version, d.metrics_json, d.os_version, d.hostname FROM agents a INNER JOIN devices d ON d.id = a.device_id WHERE a.id = ? LIMIT 1',
       [agentId],
     );
     if (!row) {
@@ -567,6 +569,76 @@ export function createAgentRoutes(): Hono<AppEnv> {
     return ok(c, {
       status: 'received' as const,
       logged: updateRes.changes > 0,
+    });
+  });
+
+  router.post('/upgrade-status', async (c) => {
+    const config = c.get('config');
+    const driver = c.get('driver');
+    const body = await readJsonBody<Partial<AgentUpgradeStatusRequest>>(c, config.maxPayloadBytes);
+    const nowIso = new Date().toISOString();
+
+    const rawApiKey = extractApiKey(c, body.api_key);
+    const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
+    if (!keyAuth) {
+      return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
+    }
+    const keyUser = keyAuth.user;
+
+    const agentId = typeof body.agent_id === 'string' ? body.agent_id.trim() : '';
+    const requestedDeviceId = typeof body.device_id === 'string' ? body.device_id.trim() : '';
+    const version = typeof body.version === 'string' ? body.version.trim() : '';
+    const status = body.status;
+
+    if (
+      !version ||
+      version.length > 64 ||
+      (status !== 'startup_failed' && status !== 'download_failed' && status !== 'verified')
+    ) {
+      return fail(c, ErrorCode.VALIDATION_ERROR, 'Invalid version or upgrade status', 400);
+    }
+
+    const row = agentId
+      ? await driver.get<{ id: string; owner_id: number }>(
+          'SELECT d.id, d.owner_id FROM agents a INNER JOIN devices d ON d.id = a.device_id WHERE a.id = ? LIMIT 1',
+          [agentId],
+        )
+      : requestedDeviceId
+        ? await driver.get<{ id: string; owner_id: number }>(
+            'SELECT id, owner_id FROM devices WHERE id = ? LIMIT 1',
+            [requestedDeviceId],
+          )
+        : keyAuth.boundDeviceId
+          ? await driver.get<{ id: string; owner_id: number }>(
+              'SELECT id, owner_id FROM devices WHERE id = ? LIMIT 1',
+              [keyAuth.boundDeviceId],
+            )
+          : null;
+
+    if (!row) {
+      return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Agent or device not found', 404);
+    }
+    if (keyAuth.boundDeviceId && row.id !== keyAuth.boundDeviceId) {
+      return fail(c, ErrorCode.FORBIDDEN, 'API key is bound to a different device', 403);
+    }
+    if (Number(row.owner_id) !== keyUser.id && keyUser.role !== UserRole.ADMIN) {
+      return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
+    }
+
+    const recorded = await recordDeviceUpgradeStatus({
+      driver,
+      deviceId: row.id,
+      version,
+      sha256: typeof body.sha256 === 'string' ? body.sha256 : '',
+      status,
+      hashVerified: body.hash_verified === true,
+      reason: typeof body.reason === 'string' ? body.reason : '',
+      nowIso,
+    });
+
+    return ok(c, {
+      status: 'recorded' as const,
+      skipped: recorded.skipped,
     });
   });
 

@@ -108,76 +108,75 @@ export function ipCopyHtml(ip: string, cls = '', tipPrefix = '点击或双击复
   return `<button type="button" class="ip-t ip-cp mono${cls ? ` ${cls}` : ''}" data-copy-ip="${esc(clean)}" title="${esc(`${tipPrefix} ${clean}`)}">${esc(clean)}</button>`;
 }
 
-let ipCopyReady = false;
-export function initIpCopyHandler(): void {
-  if (ipCopyReady || typeof document === 'undefined') return;
-  ipCopyReady = true;
+function bindCopyClicks(
+  extract: (target: HTMLElement, ev: MouseEvent) => { el: HTMLElement; text: string; msg: string; kind: string; mark?: (el: HTMLElement) => void } | null,
+): void {
+  if (typeof document === 'undefined') return;
   const locks = new WeakMap<HTMLElement, number>();
-  let lastIp = '';
+  let lastText = '';
   let lastAt = 0;
-
   const handle = (ev: MouseEvent) => {
-    const el = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-copy-ip]');
-    if (!el) return;
-    const ip = el.dataset.copyIp?.trim() ?? '';
-    if (!ip) return;
+    const t = ev.target as HTMLElement | null;
+    if (!t) return;
+    const hit = extract(t, ev);
+    if (!hit || !hit.text) return;
     ev.stopPropagation();
     if (ev.type === 'dblclick') ev.preventDefault();
     const now = Date.now();
-    if (now - (locks.get(el) ?? 0) < 800 || (ip === lastIp && now - lastAt < 800)) return;
-    locks.set(el, now);
-    lastIp = ip;
+    if (now - (locks.get(hit.el) ?? 0) < 800 || (hit.text === lastText && now - lastAt < 800)) return;
+    locks.set(hit.el, now);
+    lastText = hit.text;
     lastAt = now;
-    el.classList.add('is-copied');
+    hit.el.classList.add('is-copied');
+    hit.mark?.(hit.el);
     setTimeout(() => {
-      if (el.isConnected) el.classList.remove('is-copied');
+      if (hit.el.isConnected) hit.el.classList.remove('is-copied');
     }, 900);
-    void copyText(ip, `已复制：${ip}`, 'ip-copy');
+    void copyText(hit.text, hit.msg, hit.kind);
   };
-
   document.addEventListener('click', handle, true);
   document.addEventListener('dblclick', handle, true);
 }
 
+let ipCopyReady = false;
+export function initIpCopyHandler(): void {
+  if (ipCopyReady) return;
+  ipCopyReady = true;
+  bindCopyClicks((target) => {
+    const el = target.closest<HTMLElement>('[data-copy-ip]');
+    const text = el?.dataset.copyIp?.trim() ?? '';
+    return el && text ? { el, text, msg: `已复制：${text}`, kind: 'ip-copy' } : null;
+  });
+}
+
 let codeCopyReady = false;
 export function initCodeCopyHandler(): void {
-  if (codeCopyReady || typeof document === 'undefined') return;
+  if (codeCopyReady) return;
   codeCopyReady = true;
-  const locks = new WeakMap<HTMLElement, number>();
-  let lastText = '';
-  let lastAt = 0;
-
-  const handle = (ev: MouseEvent) => {
-    const target = ev.target as HTMLElement | null;
-    const box = target?.closest<HTMLElement>('.code-box');
-    if (!box) return;
-    if (!target?.closest('.code-copy, .code-pre')) return;
+  bindCopyClicks((target, ev) => {
+    const box = target.closest<HTMLElement>('.code-box');
+    if (!box || !target.closest('.code-copy, .code-pre')) return null;
     const text = box.querySelector('.code-pre code')?.textContent?.trim() ?? '';
-    if (!text) return;
+    if (!text) return null;
     if (ev.type === 'click' && !target.closest('.code-copy')) {
       const sel = window.getSelection?.()?.toString() ?? '';
-      if (sel && sel.length < text.length) return;
+      if (sel && sel.length < text.length) return null;
     }
-    ev.stopPropagation();
-    if (ev.type === 'dblclick') ev.preventDefault();
-    const now = Date.now();
-    if (now - (locks.get(box) ?? 0) < 800 || (text === lastText && now - lastAt < 800)) return;
-    locks.set(box, now);
-    lastText = text;
-    lastAt = now;
-    box.classList.add('is-copied');
-    const copyBtn = box.querySelector<HTMLElement>('.code-copy');
-    const prevHtml = copyBtn?.innerHTML;
-    if (copyBtn) copyBtn.textContent = '✓ 已复制';
-    setTimeout(() => {
-      if (box.isConnected) box.classList.remove('is-copied');
-      if (copyBtn?.isConnected && prevHtml !== undefined) copyBtn.innerHTML = prevHtml;
-    }, 900);
-    void copyText(text, '已复制命令', 'code-copy');
-  };
-
-  document.addEventListener('click', handle, true);
-  document.addEventListener('dblclick', handle, true);
+    return {
+      el: box,
+      text,
+      msg: '已复制命令',
+      kind: 'code-copy',
+      mark(el) {
+        const copyBtn = el.querySelector<HTMLElement>('.code-copy');
+        const prevHtml = copyBtn?.innerHTML;
+        if (copyBtn) copyBtn.textContent = '✓ 已复制';
+        setTimeout(() => {
+          if (copyBtn?.isConnected && prevHtml !== undefined) copyBtn.innerHTML = prevHtml;
+        }, 900);
+      },
+    };
+  });
 }
 
 export function dlBtnHtml(url: string | null, cls = 'b2x bg', title = '下载日志'): string {

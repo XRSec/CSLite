@@ -196,8 +196,8 @@ pick_tmp_dir() {
 
 USER_MODE=0
 CONFIG_DIR="${CSLITE_CONFIG_DIR:-$(default_config_dir)}"
-CONFIG_FILE="${CSLITE_CONFIG:-$CONFIG_DIR/config.json}"
-STATE_FILE="${CSLITE_STATE_FILE:-$CONFIG_DIR/state.json}"
+CONFIG_FILE="${CSLITE_CONFIG:-$CONFIG_DIR/config.env}"
+STATE_FILE="${CSLITE_STATE_FILE:-$CONFIG_DIR/state.env}"
 TMP_DIR="$(pick_tmp_dir)"
 INIT_SCRIPT="/etc/init.d/cslite-agent"
 PID_FILE="${TMP_DIR}/cslite-agent-lite.pid"
@@ -1001,6 +1001,55 @@ apply_server_intervals() {
 	fi
 }
 
+trim_ws() {
+	_s="${1:-}"
+	while :; do
+		case "$_s" in
+			' '*|'	'*) _s="${_s#?}" ;;
+			*) break ;;
+		esac
+	done
+	while :; do
+		case "$_s" in
+			*' '|*'	') _s="${_s%?}" ;;
+			*) break ;;
+		esac
+	done
+	printf '%s' "$_s"
+}
+
+unquote_env() {
+	_u="$(trim_ws "${1:-}")"
+	case "$_u" in
+		\"*\")
+			_u="${_u#\"}"
+			_u="${_u%\"}"
+			printf '%s' "$_u" | sed 's/\\"/"/g; s/\\\\/\\/g'
+			;;
+		\'*\')
+			_u="${_u#\'}"
+			_u="${_u%\'}"
+			printf '%s' "$_u"
+			;;
+		*)
+			printf '%s' "$_u"
+			;;
+	esac
+}
+
+env_quote() {
+	_v="${1:-}"
+	case "$_v" in
+		''|*[[:space:]\"\'\\\#\$]*)
+			_e="$(printf '%s' "$_v" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+			printf '"%s"' "$_e"
+			;;
+		*)
+			printf '%s' "$_v"
+			;;
+	esac
+}
+
 load_config() {
 	cli_server="$SERVER"
 	cli_key="$API_KEY"
@@ -1025,27 +1074,44 @@ load_config() {
 	LOG_LEVEL=""
 
 	if [ "${IGNORE_EXISTING_CONFIG:-0}" -ne 1 ] && [ -f "$CONFIG_FILE" ]; then
-		cfg_raw="$(cat "$CONFIG_FILE" 2>/dev/null || true)"
-		if [ -n "$cfg_raw" ]; then
-			SERVER="$(sanitize_config_field "$(json_get "$cfg_raw" "server")")"
-			API_KEY="$(sanitize_config_field "$(json_get "$cfg_raw" "api_key")")"
-			DEVICE_NAME="$(sanitize_config_field "$(json_get "$cfg_raw" "name")")"
-			DEVICE_ID="$(sanitize_config_field "$(json_get "$cfg_raw" "device_id")")"
-			USER_AGENT="$(sanitize_config_field "$(json_get "$cfg_raw" "user_agent")")"
-			REFERER="$(sanitize_config_field "$(json_get "$cfg_raw" "referer")")"
-			POLL_INTERVAL="$(sanitize_config_field "$(json_get "$cfg_raw" "poll_interval")")"
-			HEARTBEAT_INTERVAL="$(sanitize_config_field "$(json_get "$cfg_raw" "heartbeat_interval")")"
-			LOG_LEVEL="$(sanitize_config_field "$(json_get "$cfg_raw" "log_level")")"
-			if is_pos_int "$POLL_INTERVAL" && [ "$POLL_INTERVAL" != "5" ]; then
-				POLL_EXPLICIT=1
-			fi
-			if is_pos_int "$HEARTBEAT_INTERVAL" && [ "$HEARTBEAT_INTERVAL" != "60" ]; then
-				HB_EXPLICIT=1
-			fi
-		fi
+		while IFS= read -r cfg_line || [ -n "$cfg_line" ]; do
+			cfg_line="$(trim_ws "$(printf '%s' "$cfg_line" | tr -d '\r')")"
+			case "$cfg_line" in
+				''|\#*|---) continue ;;
+				export\ *) cfg_line="$(trim_ws "${cfg_line#export }")" ;;
+			esac
+			case "$cfg_line" in
+				*=*)
+					cfg_k="$(trim_ws "${cfg_line%%=*}")"
+					cfg_v="$(unquote_env "${cfg_line#*=}")"
+					;;
+				*:*)
+					cfg_k="$(trim_ws "${cfg_line%%:*}")"
+					cfg_v="$(unquote_env "${cfg_line#*:}")"
+					;;
+				*) continue ;;
+			esac
+			case "$cfg_k" in
+				CSLITE_SERVER|server) SERVER="$cfg_v" ;;
+				CSLITE_API_KEY|CSLITE_KEY|api_key|key) API_KEY="$cfg_v" ;;
+				CSLITE_NAME|name) DEVICE_NAME="$cfg_v" ;;
+				CSLITE_DEVICE_ID|device_id) DEVICE_ID="$cfg_v" ;;
+				CSLITE_USER_AGENT|user_agent) USER_AGENT="$cfg_v" ;;
+				CSLITE_REFERER|referer) REFERER="$cfg_v" ;;
+				CSLITE_POLL_INTERVAL|poll_interval)
+					POLL_INTERVAL="$cfg_v"
+					is_pos_int "$POLL_INTERVAL" && [ "$POLL_INTERVAL" != "5" ] && POLL_EXPLICIT=1
+					;;
+				CSLITE_HEARTBEAT_INTERVAL|heartbeat_interval)
+					HEARTBEAT_INTERVAL="$cfg_v"
+					is_pos_int "$HEARTBEAT_INTERVAL" && [ "$HEARTBEAT_INTERVAL" != "60" ] && HB_EXPLICIT=1
+					;;
+				CSLITE_LOG_LEVEL|log_level) LOG_LEVEL="$cfg_v" ;;
+			esac
+		done < "$CONFIG_FILE"
 	fi
 
-	# Env vars override config.json
+	# Env vars override config.env
 	[ -n "${CSLITE_SERVER:-}" ] && SERVER="$CSLITE_SERVER"
 	[ -z "$SERVER" ] && [ -n "${AGENT_SERVER:-}" ] && SERVER="$AGENT_SERVER"
 
@@ -1113,20 +1179,18 @@ save_config() {
 		''|0*|*[!0-9]*) HEARTBEAT_INTERVAL=60 ;;
 	esac
 	extra_hdrs=""
-	[ -n "$USER_AGENT" ] && extra_hdrs="${extra_hdrs}  \"user_agent\": $(json_quote "$USER_AGENT"),
+	[ -n "$USER_AGENT" ] && extra_hdrs="${extra_hdrs}CSLITE_USER_AGENT=$(env_quote "$USER_AGENT")
 "
-	[ -n "$REFERER" ] && extra_hdrs="${extra_hdrs}  \"referer\": $(json_quote "$REFERER"),
+	[ -n "$REFERER" ] && extra_hdrs="${extra_hdrs}CSLITE_REFERER=$(env_quote "$REFERER")
 "
 	cat > "$tmp_cfg" <<EOF
-{
-  "server": $(json_quote "$SERVER"),
-  "api_key": $(json_quote "$API_KEY"),
-  "name": $(json_quote "$DEVICE_NAME"),
-  "device_id": $(json_quote "$DEVICE_ID"),
-${extra_hdrs}  "poll_interval": ${POLL_INTERVAL},
-  "heartbeat_interval": ${HEARTBEAT_INTERVAL},
-  "log_level": $(json_quote "${LOG_LEVEL:-info}")
-}
+CSLITE_SERVER=$(env_quote "$SERVER")
+CSLITE_API_KEY=$(env_quote "$API_KEY")
+CSLITE_NAME=$(env_quote "$DEVICE_NAME")
+CSLITE_DEVICE_ID=$(env_quote "$DEVICE_ID")
+${extra_hdrs}CSLITE_POLL_INTERVAL=${POLL_INTERVAL}
+CSLITE_HEARTBEAT_INTERVAL=${HEARTBEAT_INTERVAL}
+CSLITE_LOG_LEVEL=$(env_quote "${LOG_LEVEL:-info}")
 EOF
 	chmod 600 "$tmp_cfg" 2>/dev/null || true
 	mv "$tmp_cfg" "$CONFIG_FILE"
@@ -1136,54 +1200,52 @@ save_state() {
 	mkdir -p "$(path_dir "$STATE_FILE")"
 	tmp_st="${STATE_FILE}.tmp.$$"
 	cat > "$tmp_st" <<EOF
-{
-  "agent_id": $(json_quote "$AGENT_ID"),
-  "device_id": $(json_quote "$BOUND_DEVICE_ID"),
-  "server_url": $(json_quote "$BASE_URL")
-}
+CSLITE_AGENT_ID=$(env_quote "$AGENT_ID")
+CSLITE_DEVICE_ID=$(env_quote "$BOUND_DEVICE_ID")
+CSLITE_SERVER_URL=$(env_quote "$BASE_URL")
 EOF
 	chmod 600 "$tmp_st" 2>/dev/null || true
 	mv "$tmp_st" "$STATE_FILE"
 }
 
-is_valid_state_file() {
+parse_state_file() {
+	st_agent=""
+	st_dev=""
+	st_url=""
 	[ -f "$1" ] || return 1
-	st_raw="$(cat "$1" 2>/dev/null || true)"
-	[ -n "$st_raw" ] || return 1
-	case "$st_raw" in
-		*'{ "v":'*|*'{"v":'*) return 1 ;;
-	esac
-	compact_st="$(printf '%s' "$st_raw" | tr -d ' \t\r\n')"
-	case "$compact_st" in
-		\{*\}) ;;
-		*) return 1 ;;
-	esac
-	if command -v jsonfilter >/dev/null 2>&1; then
-		printf '%s' "$st_raw" | jsonfilter -e '@.agent_id' >/dev/null 2>&1 || return 1
-	fi
-	st_agent="$(json_get "$st_raw" "agent_id")"
-	st_dev="$(json_get "$st_raw" "device_id")"
-	st_url="$(json_get "$st_raw" "server_url")"
-	case "$st_agent" in
-		''|\{*) return 1 ;;
-	esac
-	case "$st_dev" in
-		\{*) return 1 ;;
-	esac
-	case "$st_url" in
-		\{*) return 1 ;;
-	esac
-	return 0
+	while IFS= read -r st_line || [ -n "$st_line" ]; do
+		st_line="$(trim_ws "$(printf '%s' "$st_line" | tr -d '\r')")"
+		case "$st_line" in
+			''|\#*|---) continue ;;
+			export\ *) st_line="$(trim_ws "${st_line#export }")" ;;
+		esac
+		case "$st_line" in
+			*=*)
+				st_k="$(trim_ws "${st_line%%=*}")"
+				st_v="$(unquote_env "${st_line#*=}")"
+				;;
+			*:*)
+				st_k="$(trim_ws "${st_line%%:*}")"
+				st_v="$(unquote_env "${st_line#*:}")"
+				;;
+			*) continue ;;
+		esac
+		case "$st_k" in
+			CSLITE_AGENT_ID|AGENT_ID|agent_id) st_agent="$st_v" ;;
+			CSLITE_DEVICE_ID|DEVICE_ID|device_id) st_dev="$st_v" ;;
+			CSLITE_SERVER_URL|SERVER_URL|server_url) st_url="$st_v" ;;
+		esac
+	done < "$1"
+	[ -n "$st_agent" ] && [ -n "$st_dev" ] && [ -n "$st_url" ]
+}
+
+is_valid_state_file() {
+	parse_state_file "$1"
 }
 
 load_state() {
-	is_valid_state_file "$STATE_FILE" || return 1
-	st_raw="$(cat "$STATE_FILE" 2>/dev/null || true)"
-	[ -n "$st_raw" ] || return 1
-	st_agent="$(json_get "$st_raw" "agent_id")"
-	st_dev="$(json_get "$st_raw" "device_id")"
-	st_url="$(json_get "$st_raw" "server_url")"
-	if [ -z "$st_agent" ] || [ -z "$st_dev" ] || [ "$st_url" != "$BASE_URL" ]; then
+	parse_state_file "$STATE_FILE" || return 1
+	if [ "$st_url" != "$BASE_URL" ]; then
 		return 1
 	fi
 	if [ -n "$DEVICE_ID" ] && [ "$st_dev" != "$DEVICE_ID" ]; then
@@ -1782,15 +1844,15 @@ parse_flags() {
 	if [ "$cfg_flag_set" -eq 1 ] && [ -z "${CSLITE_CONFIG_DIR:-}" ]; then
 		CONFIG_DIR="$(path_dir "$CONFIG_FILE")"
 		if [ -z "${CSLITE_STATE_FILE:-}" ]; then
-			STATE_FILE="${CONFIG_DIR}/state.json"
+			STATE_FILE="${CONFIG_DIR}/state.env"
 		fi
 		TMP_DIR="$(pick_tmp_dir)"
 		PID_FILE="${TMP_DIR}/cslite-agent-lite.pid"
 	elif [ "$USER_MODE" -eq 1 ] && [ -z "${CSLITE_CONFIG_DIR:-}" ] && [ -z "${CSLITE_CONFIG:-}" ] && [ "$cfg_flag_set" -eq 0 ]; then
 		CONFIG_DIR="$(default_config_dir)"
-		CONFIG_FILE="${CONFIG_DIR}/config.json"
+		CONFIG_FILE="${CONFIG_DIR}/config.env"
 		if [ -z "${CSLITE_STATE_FILE:-}" ]; then
-			STATE_FILE="${CONFIG_DIR}/state.json"
+			STATE_FILE="${CONFIG_DIR}/state.env"
 		fi
 		TMP_DIR="$(pick_tmp_dir)"
 		PID_FILE="${TMP_DIR}/cslite-agent-lite.pid"

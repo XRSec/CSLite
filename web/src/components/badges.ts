@@ -29,8 +29,6 @@ export function statusBadge(status: string, extraText?: string): string {
     pulse = s === 'running' || s === 'busy';
   } else if (s === 'offline' || s === 'failed' || s === 'timeout') {
     cls = 'bd-er';
-  } else if (s === 'paused' || s === 'cancelled') {
-    cls = 'bd-m';
   }
   const lbl = STATUS_LABELS[s] ?? s;
   const suffix = extraText ? ` · ${esc(extraText)}` : '';

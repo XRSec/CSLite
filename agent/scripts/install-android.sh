@@ -315,13 +315,20 @@ verify_shell_script() {
 	esac
 }
 
-json_quote() {
-	val="$1"
-	esc="$(printf '%s' "$val" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-	printf '"%s"' "$esc"
+env_quote() {
+	_v="${1:-}"
+	case "$_v" in
+		''|*[[:space:]\"\'\\\#\$]*)
+			_e="$(printf '%s' "$_v" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+			printf '"%s"' "$_e"
+			;;
+		*)
+			printf '%s' "$_v"
+			;;
+	esac
 }
 
-write_config_json() {
+write_config_env() {
 	cfg_file="$1"
 	p_int="${POLL_INTERVAL:-5}"
 	h_int="${HEARTBEAT_INTERVAL:-60}"
@@ -330,15 +337,13 @@ write_config_json() {
 	mkdir -p "$(dirname "$cfg_file")"
 	tmp_cfg="${cfg_file}.tmp.$$"
 	cat > "$tmp_cfg" <<EOF
-{
-  "server": $(json_quote "$SERVER"),
-  "api_key": $(json_quote "$API_KEY"),
-  "name": $(json_quote "$DEVICE_NAME"),
-  "device_id": $(json_quote "$DEVICE_ID"),
-  "poll_interval": ${p_int},
-  "heartbeat_interval": ${h_int},
-  "log_level": "info"
-}
+CSLITE_SERVER=$(env_quote "$SERVER")
+CSLITE_API_KEY=$(env_quote "$API_KEY")
+CSLITE_NAME=$(env_quote "$DEVICE_NAME")
+CSLITE_DEVICE_ID=$(env_quote "$DEVICE_ID")
+CSLITE_POLL_INTERVAL=${p_int}
+CSLITE_HEARTBEAT_INTERVAL=${h_int}
+CSLITE_LOG_LEVEL=info
 EOF
 	chmod 600 "$tmp_cfg" 2>/dev/null || true
 	mv "$tmp_cfg" "$cfg_file"
@@ -416,7 +421,7 @@ resolve_tmp_dir() {
 }
 
 TMP_DIR="$(resolve_tmp_dir)"
-CONFIG_FILE="${CONFIG_DIR}/config.json"
+CONFIG_FILE="${CONFIG_DIR}/config.env"
 LOG_FILE="${CONFIG_DIR}/cslite-agent.log"
 PID_FILE="${TMP_DIR}/cslite-agent.pid"
 LITE_PID_FILE="${TMP_DIR}/cslite-agent-lite.pid"
@@ -487,7 +492,7 @@ if [ "$LITE_MODE" -eq 1 ]; then
 	INSTALLED_MODE="lite"
 fi
 
-write_config_json "$CONFIG_FILE"
+write_config_env "$CONFIG_FILE"
 
 if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" = "1" ]; then
 	echo "Installed ${INSTALLED_MODE} agent to ${INSTALL_BIN} (config: ${CONFIG_FILE}); skipped service start (CSLITE_SKIP_SERVICE_EXEC=1)."

@@ -9,6 +9,7 @@ import { api, ApiError } from '../api';
 import { commandSourceBadge, exitCodeBadge, logDownloadUrl, statusBadge } from '../components/badges';
 import { bindChange, btn, fieldHtml, formModal, hInp, hMono, hMs, hMut, hRb, hRw, hStk, hTag, hTr, ipCopyHtml, on, onAll, pageHeadHtml, preOutputHtml, selectHtml, tableHtml, tabsHtml, val } from '../components/ui';
 import { icons } from '../icons';
+import { loadFleetSnapshot, loadViewCache, saveViewCache } from '../lib/fleet-cache';
 import type { RouteContext } from '../router';
 import { copyText, openModal, state, syncActiveTimeZone, toast } from '../state';
 import { clampPercent, esc, formatDate, formatMemory, formatRate, getMemoryPercent, stripAnsi } from '../utils';
@@ -39,69 +40,95 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
   let perPage = loadSavedPerPage();
   let deviceId = ctx.query.get('device_id') ?? '';
   let commandId = ctx.query.get('command_id') ?? '';
+  const uid = state.user?.id;
   let statusFilter = '';
   let eventType = '';
-  let devices: DeviceDTO[] = [];
+  let devices: DeviceDTO[] = loadFleetSnapshot(uid).devices;
+  if (!devices.length) {
+    void api.fetchFleet().then((f) => {
+      if (ctx.isStale() || !f.devices.length) return;
+      devices = f.devices;
+      paint();
+    }).catch(() => {});
+  }
 
   let cmdLogs: CommandLogDTO[] = [];
   let devLogs: DeviceLogDTO[] = [];
   let auditLogs: AuditLogDTO[] = [];
   let total = 0;
-
-  try {
-    devices = (await api.listDevices({ per_page: 200 })).devices ?? [];
-    if (ctx.isStale()) return;
-  } catch {
-    devices = [];
-  }
+  let loading = false;
+  let reqSeq = 0;
+  let lastSig = '';
 
   const devNameMap = () => new Map(devices.map((d) => [d.id, d.name]));
+  const isCmdMode = () => tab === 'terminal' || tab === 'scheduled' || (tab === 'health' && healthMode === 'probe');
+  const logTbl = (h: string[], r: string, empty: string) =>
+    tableHtml(h, r, loading ? '正在加载日志…' : empty, 'tbl-r');
+  const cacheKey = () =>
+    !statusFilter && !eventType && !commandId.trim() && page === 1
+      ? `logs:${tab}:${tab === 'health' ? healthMode : ''}:${deviceId}:${perPage}`
+      : '';
 
-  const load = async () => {
+  const applyLogs = (rows: unknown[], nextTotal: number) => {
+    total = nextTotal;
+    if (isCmdMode()) cmdLogs = rows as CommandLogDTO[];
+    else if (tab === 'audit') auditLogs = rows as AuditLogDTO[];
+    else devLogs = rows as DeviceLogDTO[];
+  };
+
+  const makeSig = (t: number, r: unknown[]) => JSON.stringify([tab, healthMode, deviceId, page, perPage, t, r]);
+  const primeCache = (): boolean => {
+    const key = cacheKey();
+    const hit = key ? loadViewCache<{ total: number; logs: unknown[] }>(uid, key) : null;
+    if (hit) {
+      applyLogs(hit.logs, hit.total);
+      loading = false;
+      return true;
+    }
+    applyLogs([], 0);
+    loading = true;
+    return false;
+  };
+
+  const load = async (silent = false) => {
+    const seq = ++reqSeq;
+    const key = cacheKey();
     try {
-      if (tab === 'terminal' || tab === 'scheduled' || (tab === 'health' && healthMode === 'probe')) {
-        const res = await api.listCommandLogs({
-          type: tab === 'terminal' ? 'immediate' : tab === 'scheduled' ? 'cron,once' : undefined,
-          source: tab === 'health' ? 'health' : undefined,
-          device_id: deviceId || undefined,
-          command_id: commandId.trim() || undefined,
-          status: statusFilter || undefined,
-          page,
-          per_page: perPage,
-        });
-        if (ctx.isStale()) return;
-        cmdLogs = res.logs ?? [];
-        total = res.total ?? cmdLogs.length;
-      } else if (tab === 'health') {
-        const res = await api.listDeviceLogs({
-          device_id: deviceId || undefined,
-          type: 'heartbeat,health_online',
-          page,
-          per_page: perPage,
-        });
-        if (ctx.isStale()) return;
-        devLogs = res.logs ?? [];
-        total = res.total ?? devLogs.length;
-      } else if (tab === 'device') {
-        const res = await api.listDeviceLogs({
-          device_id: deviceId || undefined,
-          type: eventType || undefined,
-          exclude_type: eventType ? undefined : 'heartbeat',
-          page,
-          per_page: perPage,
-        });
-        if (ctx.isStale()) return;
-        devLogs = res.logs ?? [];
-        total = res.total ?? devLogs.length;
-      } else {
-        const res = await api.listAuditLogs({ page, per_page: perPage });
-        if (ctx.isStale()) return;
-        auditLogs = res.logs ?? [];
-        total = res.total ?? auditLogs.length;
+      const res: { logs?: unknown[]; total?: number } = isCmdMode()
+        ? await api.listCommandLogs({
+            type: tab === 'terminal' ? 'immediate' : tab === 'scheduled' ? 'cron,once' : undefined,
+            source: tab === 'health' ? 'health' : undefined,
+            device_id: deviceId || undefined,
+            command_id: commandId.trim() || undefined,
+            status: statusFilter || undefined,
+            page,
+            per_page: perPage,
+          })
+        : tab === 'audit'
+          ? await api.listAuditLogs({ page, per_page: perPage })
+          : await api.listDeviceLogs(
+              tab === 'health'
+                ? { device_id: deviceId || undefined, type: 'heartbeat,health_online', page, per_page: perPage }
+                : { device_id: deviceId || undefined, type: eventType || undefined, exclude_type: eventType ? undefined : 'heartbeat', page, per_page: perPage },
+            );
+      if (ctx.isStale() || seq !== reqSeq) return;
+      const rows = res.logs ?? [];
+      const nextTotal = res.total ?? rows.length;
+      if (key) saveViewCache(uid, key, { total: nextTotal, logs: rows });
+      const sig = makeSig(nextTotal, rows);
+      const wasLoading = loading;
+      loading = false;
+      if (wasLoading || sig !== lastSig) {
+        applyLogs(rows, nextTotal);
+        paint(sig);
       }
-      paint();
     } catch (err) {
-      if (!ctx.isStale()) toast(err instanceof ApiError ? err.message : '加载日志失败', 'err');
+      if (ctx.isStale() || seq !== reqSeq) return;
+      if (loading) {
+        loading = false;
+        paint();
+      }
+      if (!silent) toast(err instanceof ApiError ? err.message : '加载日志失败', 'err');
     }
   };
 
@@ -142,7 +169,7 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
         : curTab === 'terminal'
           ? '暂无终端与即时指令执行记录。'
           : '暂无定时任务执行日志。';
-    return tableHtml(labels, rows, emptyMsg, 'tbl-r');
+    return logTbl(labels, rows, emptyMsg);
   };
 
   const formatTelemetrySummary = (l: DeviceLogDTO): string => {
@@ -190,10 +217,11 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
         );
       })
       .join('');
-    return tableHtml(hdrs, rows, '暂无周期性心跳健康上报记录（探针下次上报心跳后将自动记录）。', 'tbl-r');
+    return logTbl(hdrs, rows, '暂无周期性心跳健康上报记录（探针下次上报心跳后将自动记录）。');
   };
 
-  const paint = () => {
+  const paint = (sig?: string) => {
+    if (sig !== undefined) lastSig = sig;
     const dMap = devNameMap();
     const totalPages = Math.max(1, Math.ceil(total / perPage));
     const devOpts: Array<[string, string]> = [['', '全部主机'], ...devices.map((d): [string, string] => [d.id, d.name])];
@@ -217,13 +245,12 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
 
     const devHdrs = ['时间', '主机', '事件类型', '详情'];
     const audHdrs = ['时间', '操作者', '动作', '目标对象', '来源 IP', '详情'];
-    const bodyTable =
-      tab === 'terminal' || tab === 'scheduled' || (tab === 'health' && healthMode === 'probe')
-        ? renderCommandTable(dMap, tab)
-        : tab === 'health'
-          ? renderHealthTelemetryTable(dMap)
-          : tab === 'device'
-          ? tableHtml(
+    const bodyTable = isCmdMode()
+      ? renderCommandTable(dMap, tab as 'terminal' | 'health' | 'scheduled')
+      : tab === 'health'
+        ? renderHealthTelemetryTable(dMap)
+        : tab === 'device'
+          ? logTbl(
               devHdrs,
               devLogs
                 .map((l, idx) =>
@@ -240,9 +267,8 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
                 )
                 .join(''),
               '暂无设备状态事件日志。',
-              'tbl-r',
             )
-          : tableHtml(
+          : logTbl(
               audHdrs,
               auditLogs
                 .map((l, idx) =>
@@ -261,7 +287,6 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
                 )
                 .join(''),
               '暂无用户审计日志。',
-              'tbl-r',
             );
 
     const filterHtml =
@@ -287,7 +312,11 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
       `<div class="card tb-c ssm">${hRb(`${tabsHtml(tabItems, tab, 'data-ltab')}${hMs(`共 ${esc(total)} 条`, 'txs num')}`)}${filterHtml}</div>` +
       `<div class="card card-tbl mt-3">${bodyTable}<div class="pager">${selectHtml('pg-size', ppOpts, String(perPage), 'input ixs')}${btn('← 上一页', `id="pg-prev"${page <= 1 ? ' disabled' : ''}`, 'bxs bg')}${hMs(`第 ${page} / ${totalPages} 页`, 'txs num')}${btn('下一页 →', `id="pg-next"${page >= totalPages ? ' disabled' : ''}`, 'bxs bg')}</div></div>`;
 
-    on(ctx.root, '#logs-refresh', () => void load());
+    on(ctx.root, '#logs-refresh', () => {
+      loading = true;
+      paint();
+      void load();
+    });
     on(ctx.root, '#logs-cleanup', async () => {
       if (!state.systemInfo) {
         try {
@@ -324,30 +353,28 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
         },
       });
     });
-    onAll(ctx.root, '[data-hmode]', (b) => {
-      healthMode = b.dataset.hmode === 'probe' ? 'probe' : 'heartbeat';
+    const switchAndLoad = (fn: () => void) => {
+      fn();
       page = 1;
-      void load();
-    });
+      const hit = primeCache();
+      paint();
+      void load(hit);
+    };
+    onAll(ctx.root, '[data-hmode]', (b) => switchAndLoad(() => { healthMode = b.dataset.hmode === 'probe' ? 'probe' : 'heartbeat'; }));
     onAll(ctx.root, '[data-ltab]', (b) => {
       const nextTab = b.dataset.ltab as LogTab;
-      if (nextTab === 'audit' && !isAdmin) return;
-      tab = nextTab;
-      page = 1;
-      void load();
+      if (nextTab !== 'audit' || isAdmin) switchAndLoad(() => { tab = nextTab; });
     });
     bindChange(ctx.root, [
-      ['#l-dev', (v) => { deviceId = v; page = 1; void load(); }],
-      ['#l-status', (v) => { statusFilter = v; page = 1; void load(); }],
-      ['#l-evtype', (v) => { eventType = v; page = 1; void load(); }],
-      ['#l-cmd', (v) => { commandId = v; page = 1; void load(); }],
+      ['#l-dev', (v) => switchAndLoad(() => { deviceId = v; })],
+      ['#l-status', (v) => switchAndLoad(() => { statusFilter = v; })],
+      ['#l-evtype', (v) => switchAndLoad(() => { eventType = v; })],
+      ['#l-cmd', (v) => switchAndLoad(() => { commandId = v; })],
       ['#pg-size', (v) => {
         const n = Number(v);
         if (!ALLOWED_PP.has(n)) return;
-        perPage = n;
-        page = 1;
         try { localStorage.setItem(LOGS_PP_KEY, String(n)); } catch { /* ignore */ }
-        void load();
+        switchAndLoad(() => { perPage = n; });
       }],
     ]);
     on(ctx.root, '#pg-prev', () => {
@@ -362,27 +389,42 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
         void load();
       }
     });
+    const openPreviewModal = (
+      title: string,
+      bodyHtml: string,
+      copyTxt: string,
+      copyLabel = '复制详情',
+      copyToast = '已复制详情',
+      extraFooter = '',
+      wide = true,
+    ) => {
+      openModal({
+        title,
+        wide,
+        bodyHtml: hStk(bodyHtml, 'ssm'),
+        footerHtml: `${btn(`${icons.copy()} ${copyLabel}`, 'id="lp-copy"', 'bsm bg')}${extraFooter}${btn('关闭', 'data-close', 'bsm bp')}`,
+        onMount(panel, close) {
+          on(panel, '[data-close]', close);
+          on(panel, '#lp-copy', () => void copyText(copyTxt, copyToast));
+        },
+      });
+    };
+
     onAll(ctx.root, '[data-preview]', (b) => {
       const log = cmdLogs[Number(b.dataset.preview)];
       if (!log) return;
       const dl = logDownloadUrl(log.result_id, log.log_url);
-      const text = stripAnsi(log.output_preview || '');
       const cmdBlock = log.command_content
         ? `<div>${hMut('执行指令', 't2xs mb-1')}<pre class="code-pre"><code>${esc(log.command_content)}</code></pre></div>`
         : '';
-      openModal({
-        title: `日志预览 — ${log.command_name || log.execution_id}`,
-        wide: true,
-        bodyHtml: hStk(
-          `${hRw(`${commandSourceBadge(log.command_type, log.command_name)}${statusBadge(log.status)}${exitCodeBadge(log.exit_code, log.status)}${hMs(esc(formatDate(log.started_at)), 'txs num')}`, 'gsm')}${cmdBlock}<div>${hMut('输出预览', 't2xs mb-1')}${preOutputHtml(log.output_preview || '', '(无预览文本)')}</div>`,
-          'ssm',
-        ),
-        footerHtml: `${btn(`${icons.copy()} 复制输出`, 'id="lp-copy"', 'bsm bg')}${dl ? `<a class="btn bsm ba" href="${esc(dl)}" download>${icons.download()} 下载完整日志</a>` : ''}${btn('关闭', 'data-close', 'bsm bp')}`,
-        onMount(panel, close) {
-          on(panel, '[data-close]', close);
-          on(panel, '#lp-copy', () => void copyText(text, '已复制输出'));
-        },
-      });
+      openPreviewModal(
+        `日志预览 — ${log.command_name || log.execution_id}`,
+        `${hRw(`${commandSourceBadge(log.command_type, log.command_name)}${statusBadge(log.status)}${exitCodeBadge(log.exit_code, log.status)}${hMs(esc(formatDate(log.started_at)), 'txs num')}`, 'gsm')}${cmdBlock}<div>${hMut('输出预览', 't2xs mb-1')}${preOutputHtml(log.output_preview || '', '(无预览文本)')}</div>`,
+        stripAnsi(log.output_preview || ''),
+        '复制输出',
+        '已复制输出',
+        dl ? `<a class="btn bsm ba" href="${esc(dl)}" download>${icons.download()} 下载完整日志</a>` : '',
+      );
     });
     onAll(ctx.root, '[data-dev-preview]', (rowEl, ev) => {
       if ((ev.target as HTMLElement | null)?.closest('button,a')) return;
@@ -390,40 +432,30 @@ export async function renderLogs(ctx: RouteContext): Promise<void> {
       if (!log) return;
       const dName = dMap.get(log.device_id) || log.device_id;
       const metaStr = log.metadata ? JSON.stringify(log.metadata, null, 2) : '';
-      const rawTxt = `${log.message}${metaStr ? `\n\n${metaStr}` : ''}`;
-      openModal({
-        title: `设备健康 / 事件预览 — ${dName}`,
-        wide: true,
-        bodyHtml: hStk(
-          `${hRw(`${hTag(esc(log.type), 'tag-accent')}${hMs(esc(formatDate(log.timestamp)), 'txs mono num')}`, 'gsm')}<div>${hMut('摘要 / 消息', 't2xs mb-1')}<pre class="code-pre"><code>${esc(log.message)}</code></pre></div>${metaStr ? `<div>${hMut('结构化元数据', 't2xs mb-1')}<pre class="code-pre"><code>${esc(metaStr)}</code></pre></div>` : ''}`,
-          'ssm',
-        ),
-        footerHtml: `${btn(`${icons.copy()} 复制详情`, 'id="dp-copy"', 'bsm bg')}${btn('关闭', 'data-close', 'bsm bp')}`,
-        onMount(panel, close) {
-          on(panel, '[data-close]', close);
-          on(panel, '#dp-copy', () => void copyText(rawTxt, '已复制详情'));
-        },
-      });
+      openPreviewModal(
+        `设备健康 / 事件预览 — ${dName}`,
+        `${hRw(`${hTag(esc(log.type), 'tag-accent')}${hMs(esc(formatDate(log.timestamp)), 'txs mono num')}`, 'gsm')}<div>${hMut('摘要 / 消息', 't2xs mb-1')}<pre class="code-pre"><code>${esc(log.message)}</code></pre></div>${metaStr ? `<div>${hMut('结构化元数据', 't2xs mb-1')}<pre class="code-pre"><code>${esc(metaStr)}</code></pre></div>` : ''}`,
+        `${log.message}${metaStr ? `\n\n${metaStr}` : ''}`,
+      );
     });
     onAll(ctx.root, '[data-aud-preview]', (rowEl, ev) => {
       if ((ev.target as HTMLElement | null)?.closest('button,a')) return;
       const log = auditLogs[Number(rowEl.dataset.audPreview)];
       if (!log) return;
       const rawTxt = `${log.action} (${log.target_id || '—'})\n${log.detail || ''}`;
-      openModal({
-        title: `审计详情 — ${log.action}`,
-        bodyHtml: hStk(
-          `${hRw(`${hTag(esc(log.action))}${hMono(esc(log.username || `uid:${log.user_id}`), 'txs')}${hMs(esc(formatDate(log.timestamp)), 'txs num')}`, 'gsm')}<div>${hMut('目标 / 详情', 't2xs mb-1')}<pre class="code-pre"><code>${esc(rawTxt)}</code></pre></div>`,
-          'ssm',
-        ),
-        footerHtml: `${btn(`${icons.copy()} 复制`, 'id="ap-copy"', 'bsm bg')}${btn('关闭', 'data-close', 'bsm bp')}`,
-        onMount(panel, close) {
-          on(panel, '[data-close]', close);
-          on(panel, '#ap-copy', () => void copyText(rawTxt, '已复制详情'));
-        },
-      });
+      openPreviewModal(
+        `审计详情 — ${log.action}`,
+        `${hRw(`${hTag(esc(log.action))}${hMono(esc(log.username || `uid:${log.user_id}`), 'txs')}${hMs(esc(formatDate(log.timestamp)), 'txs num')}`, 'gsm')}<div>${hMut('目标 / 详情', 't2xs mb-1')}<pre class="code-pre"><code>${esc(rawTxt)}</code></pre></div>`,
+        rawTxt,
+        '复制',
+        '已复制详情',
+        '',
+        false,
+      );
     });
   };
 
-  await load();
+  const hit = primeCache();
+  paint(hit ? makeSig(total, isCmdMode() ? cmdLogs : tab === 'audit' ? auditLogs : devLogs) : undefined);
+  void load(hit);
 }

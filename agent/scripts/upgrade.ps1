@@ -1,7 +1,7 @@
 # Purpose: Upgrade an installed CSLite Windows agent binary or PowerShell lite script in place.
 # Context: Invoked manually via `irm .../u.ps1 | iex` or detached by POST /api/devices/:id/upgrade.
 # Usage: upgrade.ps1 [-Server <url>] [-Version <tag>] [-BinUrl <url>] [-Lite] [-DryRun]
-# Requires: Windows PowerShell 5.1+ / pwsh, existing config.json (or -Server).
+# Requires: Windows PowerShell 5.1+ / pwsh, existing config.env (or -Server).
 [CmdletBinding()]
 param(
     [string]$Server = "",
@@ -26,17 +26,26 @@ if ([string]::IsNullOrWhiteSpace($BinUrl)) { $BinUrl = $env:CSLITE_BIN_URL }
 
 $cfgCandidates = @(
     $(if ($env:CSLITE_CONFIG) { $env:CSLITE_CONFIG }),
-    $(if ($env:CSLITE_CONFIG_DIR) { Join-Path $env:CSLITE_CONFIG_DIR "config.json" }),
-    $(if ($env:ProgramData) { Join-Path $env:ProgramData "cslite-agent\config.json" }),
-    $(if ($env:APPDATA) { Join-Path $env:APPDATA "cslite-agent\config.json" }),
-    $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "cslite-agent\config.json" })
+    $(if ($env:CSLITE_CONFIG_DIR) { Join-Path $env:CSLITE_CONFIG_DIR "config.env" }),
+    $(if ($env:ProgramData) { Join-Path $env:ProgramData "cslite-agent\config.env" }),
+    $(if ($env:APPDATA) { Join-Path $env:APPDATA "cslite-agent\config.env" }),
+    $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "cslite-agent\config.env" })
 ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
 $foundCfg = $cfgCandidates | Select-Object -First 1
 
 if ([string]::IsNullOrWhiteSpace($Server) -and $foundCfg) {
     try {
-        $cfgData = Get-Content -LiteralPath $foundCfg -Raw | ConvertFrom-Json
-        if ($cfgData.server) { $Server = [string]$cfgData.server }
+        foreach ($rawLine in (Get-Content -LiteralPath $foundCfg)) {
+            $line = $rawLine.Trim()
+            if (-not $line -or $line.StartsWith('#')) { continue }
+            if ($line -match '^(?:export\s+)?(CSLITE_SERVER|server)\s*[=:]\s*(.+)$') {
+                $val = $Matches[2].Trim()
+                if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
+                    $val = $val.Substring(1, $val.Length - 2)
+                }
+                if (-not [string]::IsNullOrWhiteSpace($val)) { $Server = $val; break }
+            }
+        }
     } catch {}
 }
 if ([string]::IsNullOrWhiteSpace($Server) -and $DefaultServer -match '^https?://') { $Server = $DefaultServer }

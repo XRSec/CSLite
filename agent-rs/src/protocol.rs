@@ -101,6 +101,17 @@ pub struct ResultRequest {
     pub completed_at: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct UpgradeStatusRequest {
+    pub agent_id: String,
+    pub device_id: String,
+    pub version: String,
+    pub sha256: String,
+    pub status: String,
+    pub hash_verified: bool,
+    pub reason: String,
+}
+
 fn push_kv_str(out: &mut String, first: &mut bool, key: &str, val: &str) {
     if !*first {
         out.push(',');
@@ -244,6 +255,30 @@ impl ResultRequest {
         push_kv_i32(&mut out, &mut f, "exit_code", self.exit_code);
         push_kv_opt_str(&mut out, &mut f, "output", &self.output);
         push_kv_opt_str(&mut out, &mut f, "completed_at", &self.completed_at);
+        out.push('}');
+        out
+    }
+}
+
+impl UpgradeStatusRequest {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(256 + self.reason.len());
+        out.push('{');
+        let mut f = true;
+        push_kv_opt_str(&mut out, &mut f, "agent_id", &self.agent_id);
+        push_kv_opt_str(&mut out, &mut f, "device_id", &self.device_id);
+        push_kv_str(&mut out, &mut f, "version", &self.version);
+        push_kv_opt_str(&mut out, &mut f, "sha256", &self.sha256);
+        push_kv_str(&mut out, &mut f, "status", &self.status);
+        if !f {
+            out.push(',');
+        }
+        out.push_str(if self.hash_verified {
+            "\"hash_verified\":true"
+        } else {
+            "\"hash_verified\":false"
+        });
+        push_kv_opt_str(&mut out, &mut f, "reason", &self.reason);
         out.push('}');
         out
     }

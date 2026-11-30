@@ -10,10 +10,12 @@ import { state } from '../state';
 
 export const FLEET_CACHE_KEY = 'cslite_fleet_cache_v1';
 const HEALTH_CACHE_KEY = 'cslite_health_cache_v1';
+const VIEW_CACHE_KEY = 'cslite_views_v1';
 const USER_CACHE_KEY = 'cslite_user_v1';
 const SYS_CACHE_KEY = 'cslite_sys_v1';
 const FULL_SYNC_MAX_AGE_MS = 6 * 3600_000;
 const HEALTH_CACHE_MAX_AGE_MS = 30 * 60_000;
+const VIEW_CACHE_MAX_AGE_MS = 10 * 60_000;
 
 export interface ReactiveRef<T> {
   value: T;
@@ -63,15 +65,15 @@ export interface FleetMergeResult {
   groupsChanged: boolean;
 }
 
-interface HealthCacheBag {
+interface TimedBag {
   userId?: number;
-  entries: Record<string, { at: number; data: HealthHistoryResponse }>;
+  entries: Record<string, { at: number; data: unknown }>;
 }
 
 let memFleet: FleetSnapshot | null = null;
-let memHealth: HealthCacheBag | null = null;
 let memUser: UserDTO | null = null;
 let memSys: SystemInfoDTO | null = null;
+const memBags: Record<string, TimedBag> = {};
 
 function safeStorageGet(key: string): string | null {
   try {
@@ -282,62 +284,66 @@ export function mergeFleetSnapshot(
   };
 }
 
-export function loadCachedHealthHistory(
-  userId: number | undefined,
-  key: string,
-): HealthHistoryResponse | null {
-  let bag = memHealth && matchesUser(memHealth.userId, userId) ? memHealth : null;
-  if (!bag) {
-    const raw = safeStorageGet(HEALTH_CACHE_KEY);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as Partial<HealthCacheBag> | null;
-        if (parsed && matchesUser(parsed.userId, userId) && parsed.entries && typeof parsed.entries === 'object') {
-          bag = { userId: parsed.userId, entries: parsed.entries };
-          memHealth = bag;
-        }
-      } catch {
-        /* ignore */
-      }
+function readBagEntry<T>(storageKey: string, userId: number | undefined, key: string, maxAgeMs: number): T | null {
+  let bag = memBags[storageKey];
+  if (!bag || !matchesUser(bag.userId, userId)) {
+    const parsed = safeReadJson<Partial<TimedBag>>(storageKey);
+    if (parsed && matchesUser(parsed.userId, userId) && parsed.entries && typeof parsed.entries === 'object') {
+      bag = { userId: parsed.userId, entries: parsed.entries };
+      memBags[storageKey] = bag;
+    } else {
+      return null;
     }
   }
-  const hit = bag?.entries?.[key];
-  if (!hit || Date.now() - hit.at > HEALTH_CACHE_MAX_AGE_MS) return null;
-  return hit.data;
+  const hit = bag.entries[key];
+  if (!hit || Date.now() - hit.at > maxAgeMs) return null;
+  return hit.data as T;
 }
 
-export function saveCachedHealthHistory(
-  userId: number | undefined,
-  key: string,
-  data: HealthHistoryResponse,
-): void {
-  const bag: HealthCacheBag =
-    memHealth && matchesUser(memHealth.userId, userId)
-      ? memHealth
-      : { userId, entries: {} };
+function writeBagEntry(storageKey: string, userId: number | undefined, key: string, data: unknown, maxEntries = 8): void {
+  const existing = memBags[storageKey];
+  const bag: TimedBag = existing && matchesUser(existing.userId, userId) ? existing : { userId, entries: {} };
   bag.entries[key] = { at: Date.now(), data };
   const keys = Object.keys(bag.entries);
-  if (keys.length > 6) {
+  if (keys.length > maxEntries) {
     keys
       .sort((a, b) => (bag.entries[a]?.at ?? 0) - (bag.entries[b]?.at ?? 0))
-      .slice(0, keys.length - 6)
+      .slice(0, keys.length - maxEntries)
       .forEach((k) => {
         delete bag.entries[k];
       });
   }
-  memHealth = bag;
-  safeStorageSet(HEALTH_CACHE_KEY, JSON.stringify(bag));
+  memBags[storageKey] = bag;
+  safeStorageSet(storageKey, JSON.stringify(bag));
+}
+
+export function loadCachedHealthHistory(userId: number | undefined, key: string): HealthHistoryResponse | null {
+  return readBagEntry<HealthHistoryResponse>(HEALTH_CACHE_KEY, userId, key, HEALTH_CACHE_MAX_AGE_MS);
+}
+
+export function saveCachedHealthHistory(userId: number | undefined, key: string, data: HealthHistoryResponse): void {
+  writeBagEntry(HEALTH_CACHE_KEY, userId, key, data, 6);
+}
+
+export function loadViewCache<T>(userId: number | undefined, key: string): T | null {
+  return readBagEntry<T>(VIEW_CACHE_KEY, userId, key, VIEW_CACHE_MAX_AGE_MS);
+}
+
+export function saveViewCache(userId: number | undefined, key: string, data: unknown): void {
+  writeBagEntry(VIEW_CACHE_KEY, userId, key, data, 10);
 }
 
 export function clearFleetCache(): void {
   memFleet = null;
-  memHealth = null;
   memUser = null;
   memSys = null;
+  delete memBags[HEALTH_CACHE_KEY];
+  delete memBags[VIEW_CACHE_KEY];
   state.devicesCache = [];
   state.groupsCache = [];
   safeStorageRemove(FLEET_CACHE_KEY);
   safeStorageRemove(HEALTH_CACHE_KEY);
+  safeStorageRemove(VIEW_CACHE_KEY);
   safeStorageRemove(USER_CACHE_KEY);
   safeStorageRemove(SYS_CACHE_KEY);
 }

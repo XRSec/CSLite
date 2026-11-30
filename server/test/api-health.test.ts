@@ -815,4 +815,354 @@ describe("Cslite API — Agent Telemetry & Health History", () => {
     expect(d7d.body.data.buckets).toHaveLength(168);
     expect(d30d.body.data.buckets).toHaveLength(120);
   });
+
+  it('auto-dispatches deduplicated upgrade command when heartbeat reports older agent version and respects auto_upgrade setting', async () => {
+    const { app, driver } = await setupTestApp({
+      CSLITE_AGENT_VERSION: 'v1.3.0',
+      CSLITE_AUTO_UPGRADE: 'true',
+    });
+
+    const login = await reqJson<{ session_token: string }>(app, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin' }),
+    });
+    const cookie = extractCookieValue(login.res.headers.get('set-cookie'));
+
+    const dev = await reqJson<{ id: string; api_key: string }>(app, '/api/devices', {
+      method: 'POST',
+      headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'auto-upg-node', platform: 'openwrt' }),
+    });
+    const reg = await reqJson<{ agent_id: string }>(app, '/api/agent/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: dev.body.data.api_key,
+        device_id: dev.body.data.id,
+        name: 'auto-upg-node',
+        platform: 'openwrt',
+        arch: 'arm',
+        version: 'v1.2.3',
+      }),
+    });
+    const agentId = reg.body.data.agent_id;
+
+    // 1. Outdated heartbeat triggers auto-upgrade command
+    const hb1 = await reqJson(app, '/api/agent/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+      body: JSON.stringify({
+        agent_id: agentId,
+        version: 'v1.2.3',
+        metrics: { cpu_usage: 5, memory_used: 50, memory_total: 200 },
+      }),
+    });
+    expect(hb1.res.status).toBe(200);
+
+    // 2. Second outdated heartbeat inside cooldown does NOT create duplicate command
+    const hb2 = await reqJson(app, '/api/agent/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+      body: JSON.stringify({
+        agent_id: agentId,
+        version: 'v1.2.3',
+        metrics: { cpu_usage: 6, memory_used: 50, memory_total: 200 },
+      }),
+    });
+    expect(hb2.res.status).toBe(200);
+
+    const cmds = await driver.all<{ id: string; name: string; content: string }>(
+      "SELECT id, name, content FROM commands WHERE name LIKE 'agent-upgrade:%' ORDER BY created_at ASC",
+    );
+    expect(cmds).toHaveLength(1);
+    expect(cmds[0]?.name).toContain('auto-upg-node (v1.3.0)');
+    expect(cmds[0]?.content).toContain('v1.3.0');
+
+    const autoLogs = await driver.all<{ message: string }>(
+      "SELECT message FROM device_logs WHERE device_id = ? AND type = 'auto_upgrade'",
+      [dev.body.data.id],
+    );
+    expect(autoLogs).toHaveLength(1);
+    expect(autoLogs[0]?.message).toContain('v1.2.3 -> v1.3.0');
+
+    // Agent poll receives the queued upgrade command
+    const poll1 = await reqJson<{ commands: Array<{ command_id: string; content: string }> }>(
+      app,
+      `/api/agent/commands?agent_id=${agentId}&limit=5`,
+      { headers: { 'X-API-Key': dev.body.data.api_key } },
+    );
+    expect(poll1.body.data.commands).toHaveLength(1);
+    expect(poll1.body.data.commands[0]?.command_id).toBe(cmds[0]?.id);
+
+    // 3. When auto_upgrade is disabled via system settings, outdated device does NOT receive upgrade
+    await reqJson(app, '/api/system/settings', {
+      method: 'PUT',
+      headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_upgrade: false }),
+    });
+    const dev2 = await reqJson<{ id: string; api_key: string }>(app, '/api/devices', {
+      method: 'POST',
+      headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'auto-upg-off', platform: 'linux' }),
+    });
+    const reg2 = await reqJson<{ agent_id: string }>(app, '/api/agent/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: dev2.body.data.api_key,
+        device_id: dev2.body.data.id,
+        name: 'auto-upg-off',
+        platform: 'linux',
+        version: 'v1.2.3',
+      }),
+    });
+    await reqJson(app, '/api/agent/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': dev2.body.data.api_key },
+      body: JSON.stringify({
+        agent_id: reg2.body.data.agent_id,
+        version: 'v1.2.3',
+        metrics: { cpu_usage: 5, memory_used: 50, memory_total: 200 },
+      }),
+    });
+    const cmdsAfterDisable = await driver.all<{ id: string }>(
+      "SELECT id FROM commands WHERE name LIKE 'agent-upgrade:%'",
+    );
+    expect(cmdsAfterDisable).toHaveLength(1);
+  });
+
+  it('skips auto-upgrade only after client reports hash-verified startup failure, while keeping download failures retryable', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseMs = Date.parse('2026-11-30T10:00:00.000Z');
+      vi.setSystemTime(baseMs);
+      const { app, driver } = await setupTestApp({
+        CSLITE_AGENT_VERSION: 'v1.3.1',
+        CSLITE_AUTO_UPGRADE: 'true',
+      });
+
+      const login = await reqJson<{ session_token: string }>(app, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'admin' }),
+      });
+      const cookie = extractCookieValue(login.res.headers.get('set-cookie'));
+
+      const dev = await reqJson<{ id: string; api_key: string }>(app, '/api/devices', {
+        method: 'POST',
+        headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'skip-node', platform: 'openwrt' }),
+      });
+      const reg = await reqJson<{ agent_id: string }>(app, '/api/agent/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_key: dev.body.data.api_key,
+          device_id: dev.body.data.id,
+          name: 'skip-node',
+          platform: 'openwrt',
+          version: 'v1.2.3',
+        }),
+      });
+      const agentId = reg.body.data.agent_id;
+
+      // 1. Initial heartbeat queues v1.3.1, agent polls & reports handoff completion
+      await reqJson(app, '/api/agent/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          agent_id: agentId,
+          version: 'v1.2.3',
+          metrics: { cpu_usage: 5, memory_used: 50, memory_total: 200 },
+        }),
+      });
+      const poll1 = await reqJson<{ commands: Array<{ execution_id: string; result_id: string }> }>(
+        app,
+        `/api/agent/commands?agent_id=${agentId}&limit=5`,
+        { headers: { 'X-API-Key': dev.body.data.api_key } },
+      );
+      expect(poll1.body.data.commands).toHaveLength(1);
+      await reqJson(app, '/api/agent/result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          result_id: poll1.body.data.commands[0]!.result_id,
+          execution_id: poll1.body.data.commands[0]!.execution_id,
+          device_id: dev.body.data.id,
+          status: 'completed',
+          exit_code: 0,
+          output: 'Queued agent upgrade via cslite-daemon',
+        }),
+      });
+      expect(
+        (await driver.all<{ id: string }>("SELECT id FROM commands WHERE name LIKE 'agent-upgrade:%'")).length,
+      ).toBe(1);
+
+      // 2. Client reports download_failed -> must NOT record skip; after 30m cooldown it retries!
+      const dlFail = await reqJson<{ skipped: boolean }>(app, '/api/agent/upgrade-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          agent_id: agentId,
+          version: 'v1.3.1',
+          status: 'download_failed',
+          hash_verified: false,
+          reason: 'timeout',
+        }),
+      });
+      expect(dlFail.res.status).toBe(200);
+      expect(dlFail.body.data.skipped).toBe(false);
+
+      vi.setSystemTime(baseMs + 31 * 60_000);
+      await reqJson(app, '/api/agent/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          agent_id: agentId,
+          version: 'v1.2.3',
+          metrics: { cpu_usage: 5, memory_used: 50, memory_total: 200 },
+        }),
+      });
+      const poll2 = await reqJson<{ commands: Array<{ execution_id: string; result_id: string }> }>(
+        app,
+        `/api/agent/commands?agent_id=${agentId}&limit=5`,
+        { headers: { 'X-API-Key': dev.body.data.api_key } },
+      );
+      expect(poll2.body.data.commands).toHaveLength(1);
+      await reqJson(app, '/api/agent/result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          result_id: poll2.body.data.commands[0]!.result_id,
+          execution_id: poll2.body.data.commands[0]!.execution_id,
+          device_id: dev.body.data.id,
+          status: 'completed',
+          exit_code: 0,
+          output: 'Queued agent upgrade via cslite-daemon',
+        }),
+      });
+      expect(
+        (await driver.all<{ id: string }>("SELECT id FROM commands WHERE name LIKE 'agent-upgrade:%'")).length,
+      ).toBe(2);
+
+      // 3. Client reports hash-verified startup_failed -> server skips v1.3.1 permanently for auto-upgrade
+      const stFail = await reqJson<{ skipped: boolean }>(app, '/api/agent/upgrade-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          agent_id: agentId,
+          version: 'v1.3.1',
+          sha256: '1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd',
+          status: 'startup_failed',
+          hash_verified: true,
+          reason: 'early_exit: 1',
+        }),
+      });
+      expect(stFail.res.status).toBe(200);
+      expect(stFail.body.data.skipped).toBe(true);
+
+      vi.setSystemTime(baseMs + 90 * 60_000);
+      await reqJson(app, '/api/agent/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          agent_id: agentId,
+          version: 'v1.2.3',
+          metrics: { cpu_usage: 5, memory_used: 50, memory_total: 200 },
+        }),
+      });
+      expect(
+        (await driver.all<{ id: string }>("SELECT id FROM commands WHERE name LIKE 'agent-upgrade:%'")).length,
+      ).toBe(2);
+
+      // 4. Manual UI upgrade clears skip for v1.3.1
+      const manual = await reqJson(app, `/api/devices/${dev.body.data.id}/upgrade`, {
+        method: 'POST',
+        headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 'v1.3.1' }),
+      });
+      expect(manual.res.status).toBe(201);
+      const remainingSkips = await driver.all<{ version: string }>(
+        'SELECT version FROM device_upgrade_skips WHERE device_id = ?',
+        [dev.body.data.id],
+      );
+      expect(remainingSkips).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fetches GitHub Release asset digests with GITHUB_TOKEN and embeds --sha256-map into auto-upgrade commands', async () => {
+    const { clearReleaseDigestCacheForTest } = await import('../src/lib/github-release');
+    clearReleaseDigestCacheForTest();
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          assets: [
+            {
+              name: 'cslite-agent-linux-armv7',
+              digest: 'sha256:1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd',
+            },
+            {
+              name: 'cslite-agent-darwin-arm64',
+              digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const { app, driver } = await setupTestApp({
+        CSLITE_AGENT_VERSION: 'v1.3.0',
+        CSLITE_AUTO_UPGRADE: 'true',
+        CSLITE_GITHUB_TOKEN: 'ghp_test_token_123',
+      });
+      const login = await reqJson<{ session_token: string }>(app, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'admin' }),
+      });
+      const cookie = extractCookieValue(login.res.headers.get('set-cookie'));
+      const dev = await reqJson<{ id: string; api_key: string }>(app, '/api/devices', {
+        method: 'POST',
+        headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'gh-digest-node', platform: 'openwrt' }),
+      });
+      const reg = await reqJson<{ agent_id: string }>(app, '/api/agent/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_key: dev.body.data.api_key,
+          device_id: dev.body.data.id,
+          name: 'gh-digest-node',
+          platform: 'openwrt',
+          version: 'v1.2.3',
+        }),
+      });
+      await reqJson(app, '/api/agent/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': dev.body.data.api_key },
+        body: JSON.stringify({
+          agent_id: reg.body.data.agent_id,
+          version: 'v1.2.3',
+          metrics: { cpu_usage: 5, memory_used: 50, memory_total: 200 },
+        }),
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect((init.headers as Record<string, string>).Authorization).toBe('Bearer ghp_test_token_123');
+      const cmd = await driver.get<{ content: string }>(
+        "SELECT content FROM commands WHERE name LIKE 'agent-upgrade:%' LIMIT 1",
+      );
+      expect(cmd?.content).toContain('--sha256-map');
+      expect(cmd?.content).toContain('cslite-agent-linux-armv7=1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd');
+      expect(cmd?.content).not.toContain('cslite-agent-darwin-arm64');
+    } finally {
+      vi.unstubAllGlobals();
+      clearReleaseDigestCacheForTest();
+    }
+  });
 });

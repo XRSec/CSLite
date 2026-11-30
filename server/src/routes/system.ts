@@ -12,10 +12,12 @@ import {
   resolveRetentionConfig,
   runLogRetentionCleanup,
 } from '../lib/cleanup';
+import { clearReleaseDigestCache } from '../lib/github-release';
 import { writeAuditLog } from '../lib/reconcile';
 import { fail, getClientIp, ok, readJsonBody } from '../lib/response';
 import {
   normalizeBooleanSetting,
+  normalizeGithubToken,
   normalizeHeartbeatInterval,
   normalizePollInterval,
   resolveRuntimeConfig,
@@ -27,11 +29,18 @@ async function buildSystemInfoDTO(driver: SqlDriver, config: AppConfig): Promise
   const rt = await resolveRuntimeConfig(driver, config);
   return {
     version: config.version,
+    agent_version: config.agentVersion,
     runtime: config.runtime,
     db_dialect: driver.dialect,
     allow_registration: rt.allowRegistration,
     allow_registration_source: rt.allowRegistrationSource,
     env_allow_registration: rt.envAllowRegistration,
+    auto_upgrade: rt.autoUpgrade,
+    auto_upgrade_source: rt.autoUpgradeSource,
+    env_auto_upgrade: rt.envAutoUpgrade,
+    github_token_configured: rt.githubTokenConfigured,
+    github_token_source: rt.githubTokenSource,
+    env_github_token_configured: rt.envGithubTokenConfigured,
     heartbeat_interval: rt.heartbeatInterval,
     heartbeat_interval_source: rt.heartbeatIntervalSource,
     env_heartbeat_interval: rt.envHeartbeatInterval,
@@ -73,7 +82,9 @@ export function createSystemRoutes(): Hono<AppEnv> {
       body.log_retention_days === undefined &&
       body.heartbeat_interval === undefined &&
       body.poll_interval === undefined &&
-      body.allow_registration === undefined
+      body.allow_registration === undefined &&
+      body.auto_upgrade === undefined &&
+      body.github_token === undefined
     ) {
       return fail(
         c,
@@ -189,33 +200,66 @@ export function createSystemRoutes(): Hono<AppEnv> {
       }
     }
 
-    if (body.allow_registration !== undefined) {
-      if (body.allow_registration === null) {
-        stmts.push({ sql: "DELETE FROM system_settings WHERE key_name = 'allow_registration'" });
-        auditDetail.allow_registration = null;
+    const applyBooleanSetting = (
+      key: 'allow_registration' | 'auto_upgrade',
+      rawVal: boolean | null | undefined,
+    ): Response | null => {
+      if (rawVal === undefined) return null;
+      if (rawVal === null) {
+        stmts.push({ sql: `DELETE FROM system_settings WHERE key_name = '${key}'` });
+        auditDetail[key] = null;
+        return null;
+      }
+      const parsed = normalizeBooleanSetting(rawVal);
+      if (parsed === null) {
+        return fail(c, ErrorCode.VALIDATION_ERROR, `${key} must be a boolean or null`, 400);
+      }
+      stmts.push(
+        { sql: `DELETE FROM system_settings WHERE key_name = '${key}'` },
+        {
+          sql: `INSERT INTO system_settings (key_name, value, updated_at) VALUES ('${key}', ?, ?)`,
+          params: [parsed ? 'true' : 'false', nowIso],
+        },
+      );
+      auditDetail[key] = parsed;
+      return null;
+    };
+
+    const allowRegErr = applyBooleanSetting('allow_registration', body.allow_registration);
+    if (allowRegErr) return allowRegErr;
+    const autoUpgErr = applyBooleanSetting('auto_upgrade', body.auto_upgrade);
+    if (autoUpgErr) return autoUpgErr;
+
+    if (body.github_token !== undefined) {
+      if (body.github_token === null || (typeof body.github_token === 'string' && !body.github_token.trim())) {
+        stmts.push({ sql: "DELETE FROM system_settings WHERE key_name = 'github_token'" });
+        auditDetail.github_token = null;
       } else {
-        const allowReg = normalizeBooleanSetting(body.allow_registration);
-        if (allowReg === null) {
+        const tok = normalizeGithubToken(body.github_token);
+        if (!tok) {
           return fail(
             c,
             ErrorCode.VALIDATION_ERROR,
-            'allow_registration must be a boolean or null',
+            'github_token must be a non-empty token string without whitespace',
             400,
           );
         }
         stmts.push(
-          { sql: "DELETE FROM system_settings WHERE key_name = 'allow_registration'" },
+          { sql: "DELETE FROM system_settings WHERE key_name = 'github_token'" },
           {
-            sql: "INSERT INTO system_settings (key_name, value, updated_at) VALUES ('allow_registration', ?, ?)",
-            params: [allowReg ? 'true' : 'false', nowIso],
+            sql: "INSERT INTO system_settings (key_name, value, updated_at) VALUES ('github_token', ?, ?)",
+            params: [tok, nowIso],
           },
         );
-        auditDetail.allow_registration = allowReg;
+        auditDetail.github_token = 'configured';
       }
     }
 
     if (stmts.length > 0) {
       await driver.batch(stmts);
+    }
+    if (body.github_token !== undefined) {
+      clearReleaseDigestCache();
     }
 
     await writeAuditLog(driver, {

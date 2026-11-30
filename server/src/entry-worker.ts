@@ -11,9 +11,14 @@ export interface WorkerEnv {
   TURSO_DATABASE_URL?: string;
   TURSO_AUTH_TOKEN?: string;
   CSLITE_VERSION?: string;
+  CSLITE_AGENT_VERSION?: string;
+  CSLITE_GITHUB_TOKEN?: string;
+  GITHUB_TOKEN?: string;
+  CSLITE_GITHUB_REPO?: string;
   CSLITE_ADMIN_USERNAME?: string;
   CSLITE_ADMIN_PASSWORD?: string;
   CSLITE_ALLOW_REGISTRATION?: string;
+  CSLITE_AUTO_UPGRADE?: string;
   CSLITE_HEARTBEAT_INTERVAL?: string;
   CSLITE_POLL_INTERVAL?: string;
   CSLITE_SESSION_TTL?: string;

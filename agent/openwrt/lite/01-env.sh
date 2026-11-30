@@ -196,8 +196,8 @@ pick_tmp_dir() {
 
 USER_MODE=0
 CONFIG_DIR="${CSLITE_CONFIG_DIR:-$(default_config_dir)}"
-CONFIG_FILE="${CSLITE_CONFIG:-$CONFIG_DIR/config.json}"
-STATE_FILE="${CSLITE_STATE_FILE:-$CONFIG_DIR/state.json}"
+CONFIG_FILE="${CSLITE_CONFIG:-$CONFIG_DIR/config.env}"
+STATE_FILE="${CSLITE_STATE_FILE:-$CONFIG_DIR/state.env}"
 TMP_DIR="$(pick_tmp_dir)"
 INIT_SCRIPT="/etc/init.d/cslite-agent"
 PID_FILE="${TMP_DIR}/cslite-agent-lite.pid"

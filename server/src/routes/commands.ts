@@ -304,14 +304,16 @@ export function createCommandRoutes(): Hono<AppEnv> {
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const countRow = await driver.get<{ total: number }>(
-      `SELECT COUNT(*) AS total FROM commands c ${whereSql}`,
-      params,
-    );
-    const rows = await driver.all<CommandRow>(
-      `SELECT c.* FROM commands c ${whereSql} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`,
-      [...params, limit, offset],
-    );
+    const [countRow, rows] = await Promise.all([
+      driver.get<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM commands c ${whereSql}`,
+        params,
+      ),
+      driver.all<CommandRow>(
+        `SELECT c.* FROM commands c ${whereSql} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`,
+        [...params, limit, offset],
+      ),
+    ]);
 
     return ok(c, {
       total: Number(countRow?.total ?? 0),

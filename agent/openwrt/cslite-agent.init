@@ -8,7 +8,7 @@ USE_PROCD=1
 NAME="cslite-agent"
 PROG_FULL="/usr/bin/cslite-agent"
 PROG_LITE="/usr/bin/cslite-agent-lite"
-DEFAULT_CONF="/etc/cslite-agent/config.json"
+DEFAULT_CONF="/etc/cslite-agent/config.env"
 
 select_prog() {
 	root="${CSLITE_ROOT_PREFIX:-}"

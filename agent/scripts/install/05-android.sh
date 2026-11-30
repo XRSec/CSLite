@@ -59,11 +59,11 @@ install_android() {
 		mode="lite"
 	fi
 
-	cfg_file="${cfg_dir}/config.json"
+	cfg_file="${cfg_dir}/config.env"
 	log_file="${cfg_dir}/cslite-agent.log"
 	pid_file="${TMP_DIR}/cslite-agent.pid"
 	lite_pid_file="${TMP_DIR}/cslite-agent-lite.pid"
-	write_config_json "$cfg_file"
+	write_config_env "$cfg_file"
 
 	if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" = "1" ]; then
 		echo "Installed ${mode} agent to ${install_bin} (config: ${cfg_file}); skipped service start (CSLITE_SKIP_SERVICE_EXEC=1)."

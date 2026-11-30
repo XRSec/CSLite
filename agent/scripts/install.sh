@@ -838,16 +838,24 @@ verify_shell_script() {
 	esac
 }
 
-json_quote() {
-	esc="$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-	printf '"%s"' "$esc"
+env_quote() {
+	_v="${1:-}"
+	case "$_v" in
+		''|*[[:space:]\"\'\\\#\$]*)
+			_e="$(printf '%s' "$_v" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+			printf '"%s"' "$_e"
+			;;
+		*)
+			printf '%s' "$_v"
+			;;
+	esac
 }
 
 xml_escape() {
 	printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
 }
 
-write_config_json() {
+write_config_env() {
 	cfg_file="$1"
 	p_int="${POLL_INTERVAL:-5}"
 	h_int="${HEARTBEAT_INTERVAL:-60}"
@@ -856,15 +864,13 @@ write_config_json() {
 	mkdir -p "$(path_dir "$cfg_file")"
 	tmp_cfg="${cfg_file}.tmp.$$"
 	cat > "$tmp_cfg" <<EOF
-{
-  "server": $(json_quote "$SERVER"),
-  "api_key": $(json_quote "$API_KEY"),
-  "name": $(json_quote "$DEVICE_NAME"),
-  "device_id": $(json_quote "$DEVICE_ID"),
-  "poll_interval": ${p_int},
-  "heartbeat_interval": ${h_int},
-  "log_level": "info"
-}
+CSLITE_SERVER=$(env_quote "$SERVER")
+CSLITE_API_KEY=$(env_quote "$API_KEY")
+CSLITE_NAME=$(env_quote "$DEVICE_NAME")
+CSLITE_DEVICE_ID=$(env_quote "$DEVICE_ID")
+CSLITE_POLL_INTERVAL=${p_int}
+CSLITE_HEARTBEAT_INTERVAL=${h_int}
+CSLITE_LOG_LEVEL=info
 EOF
 	chmod 600 "$tmp_cfg" 2>/dev/null || true
 	mv "$tmp_cfg" "$cfg_file"
@@ -1045,11 +1051,11 @@ install_android() {
 		mode="lite"
 	fi
 
-	cfg_file="${cfg_dir}/config.json"
+	cfg_file="${cfg_dir}/config.env"
 	log_file="${cfg_dir}/cslite-agent.log"
 	pid_file="${TMP_DIR}/cslite-agent.pid"
 	lite_pid_file="${TMP_DIR}/cslite-agent-lite.pid"
-	write_config_json "$cfg_file"
+	write_config_env "$cfg_file"
 
 	if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" = "1" ]; then
 		echo "Installed ${mode} agent to ${install_bin} (config: ${cfg_file}); skipped service start (CSLITE_SKIP_SERVICE_EXEC=1)."
@@ -1448,13 +1454,13 @@ if [ -z "${CSLITE_CONFIG_DIR:-}" ]; then
 		mkdir -p "$CFG_DIR" 2>/dev/null || true
 	fi
 fi
-CFG_FILE="${CFG_DIR}/config.json"
+CFG_FILE="${CFG_DIR}/config.env"
 
 if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" = "1" ]; then
 	if [ "$INSTALLED_MODE" = "lite" ]; then
 		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
 	else
-		write_config_json "$CFG_FILE"
+		write_config_env "$CFG_FILE"
 	fi
 	echo "Installed ${INSTALLED_MODE} agent to ${INSTALL_BIN} (config: ${CFG_FILE}); skipped service exec."
 	exit 0
@@ -1467,7 +1473,7 @@ save_agent_config() {
 	if [ "$IS_LITE" -eq 1 ]; then
 		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
 	else
-		write_config_json "$CFG_FILE"
+		write_config_env "$CFG_FILE"
 	fi
 }
 
@@ -1493,7 +1499,7 @@ case "$OS" in
 			[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
 			CSLITE_CONFIG_DIR="$CFG_DIR" "$SH_BIN" "$INSTALL_BIN" "$@"
 		else
-			write_config_json "$CFG_FILE"
+			write_config_env "$CFG_FILE"
 			if [ -x "$INIT_DST" ]; then
 				"$INIT_DST" enable >/dev/null 2>&1 || true
 				"$INIT_DST" restart || "$INIT_DST" start

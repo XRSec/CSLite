@@ -21,8 +21,9 @@ import { renderDeviceMetricsPanel } from '../components/device-metrics-panel';
 import { showInstallModal } from '../components/install-modal';
 import { bindCopyButtons, btn, hLnk, hRb, hRw, ipCopyHtml, on, onAll, startCommandPolling } from '../components/ui';
 import { icons } from '../icons';
+import { loadCachedHealthHistory, loadFleetSnapshot, loadViewCache, saveCachedHealthHistory, saveViewCache } from '../lib/fleet-cache';
 import type { RouteContext } from '../router';
-import { getTelemetrySeries, openHostTab, pushTelemetrySample, registerCleanup, state, syncActiveTimeZone, toast } from '../state';
+import { getTelemetrySeries, openHostTab, pushTelemetrySample, registerCleanup, state, toast } from '../state';
 import { clampPercent, deviceGroupIds, deviceIps, esc, formatDuration, formatMemory, formatRate, formatRelativeZh, getActiveTimeZone, getMemoryPercent, platformMeta, stripAnsi } from '../utils';
 import { formatCadence, groupToneClass, openUpgradeDevicesModal, showDeviceIpsModal, type PollSchedule } from './devices';
 
@@ -33,34 +34,60 @@ export async function renderDeviceDetail(ctx: RouteContext): Promise<void> {
     return;
   }
 
-  let device: DeviceDTO;
-  let groups: GroupDTO[] = state.groupsCache;
-  let recentLogs: CommandLogDTO[] = [];
-  try {
-    const [dev, logsRes, grpRes] = await Promise.all([
-      api.getDevice(deviceId),
-      api.listCommandLogs({ device_id: deviceId, per_page: 25 }).catch(() => ({ logs: [] as CommandLogDTO[] })),
-      groups.length ? Promise.resolve(groups) : api.listGroups().catch(() => [] as GroupDTO[]),
-      state.systemInfo
-        ? Promise.resolve(state.systemInfo)
-        : api
-            .getSystemInfo()
-            .then((s) => {
-              state.systemInfo = s;
-              syncActiveTimeZone();
-              return s;
-            })
-            .catch(() => null),
-    ]);
+  const resolveTzParam = (): string | undefined => {
+    const active = getActiveTimeZone();
+    if (active) return active;
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; }
+  };
+
+  const uid = state.user?.id, snap = loadFleetSnapshot(uid), warmDev = snap.devices.find((d) => d.id === deviceId) ?? null;
+  const tzParam = resolveTzParam(), hCacheKey = `dev:${deviceId}:1h:${tzParam ?? ''}`, logCacheKey = `devlogs:${deviceId}`;
+  let device!: DeviceDTO;
+  let groups: GroupDTO[] = snap.groups.length ? snap.groups : state.groupsCache;
+  let recentLogs: CommandLogDTO[] = loadViewCache<CommandLogDTO[]>(uid, logCacheKey) ?? [];
+  let initLiveHist: HealthHistoryResponse | null = loadCachedHealthHistory(uid, hCacheKey);
+  const initHealthLoading = Boolean(warmDev && !initLiveHist);
+
+  const hydrateFresh = async (paintUpdates: boolean) => {
+    try {
+      const [dev, logsRes, grpRes, liveHistRes] = await Promise.all([
+        api.getDevice(deviceId),
+        api.listCommandLogs({ device_id: deviceId, per_page: 25 }).catch(() => ({ logs: [] as CommandLogDTO[] })),
+        groups.length ? Promise.resolve(groups) : api.listGroups().catch(() => [] as GroupDTO[]),
+        api.getHealthHistory({ range: '1h', device_id: deviceId, tz: tzParam, dense: 1 }).catch(() => null),
+      ]);
+      if (ctx.isStale()) return;
+      const devChanged = Boolean(warmDev && JSON.stringify(dev) !== JSON.stringify(device));
+      device = dev;
+      groups = grpRes;
+      state.groupsCache = groups;
+      const nextLogs = logsRes.logs ?? [];
+      saveViewCache(uid, logCacheKey, nextLogs);
+      const logsChanged = JSON.stringify(nextLogs) !== JSON.stringify(recentLogs);
+      recentLogs = nextLogs;
+      if (liveHistRes) saveCachedHealthHistory(uid, hCacheKey, liveHistRes);
+      if (!paintUpdates) { initLiveHist = liveHistRes; return; }
+      if (devChanged) {
+        if (device.metrics) pushTelemetrySample(device.id, device.metrics);
+        openHostTab({ id: device.id, name: device.name, platform: device.platform, status: device.status });
+        paintHero();
+      }
+      const histChanged = liveHistRes && JSON.stringify(liveHistRes) !== JSON.stringify(healthCache['1h']);
+      if (liveHistRes) healthCache['1h'] = liveHistRes;
+      const wasLoading = healthLoading;
+      healthLoading = false;
+      if ((activeTab === 'metrics' && (logsChanged || histChanged || wasLoading)) || (activeTab === 'tasks' && logsChanged)) paintPanel();
+    } catch (err) {
+      if (paintUpdates || ctx.isStale()) return;
+      ctx.root.innerHTML = `<div class="emp-c"><h3>未找到主机</h3><p class="mut">${esc(err instanceof Error ? err.message : '加载失败')}</p><a href="#/" class="btn bsm bg mt-2">${icons.back()} 返回列表</a></div>`;
+      throw err;
+    }
+  };
+
+  if (warmDev) device = warmDev;
+  else {
+    try { await hydrateFresh(false); } catch { return; }
     if (ctx.isStale()) return;
-    device = dev;
-    recentLogs = logsRes.logs ?? [];
-    groups = grpRes;
-    state.groupsCache = groups;
-  } catch (err) {
-    if (ctx.isStale()) return;
-    ctx.root.innerHTML = `<div class="emp-c"><h3>未找到主机</h3><p class="mut">${esc(err instanceof Error ? err.message : '加载失败')}</p><a href="#/" class="btn bsm bg mt-2">${icons.back()} 返回列表</a></div>`;
-    return;
   }
 
   openHostTab({ id: device.id, name: device.name, platform: device.platform, status: device.status });
@@ -112,17 +139,13 @@ export async function renderDeviceDetail(ctx: RouteContext): Promise<void> {
   let diffLogIdx: number | null = null;
   let taskFilter: 'all' | 'immediate' | 'health' | 'scheduled' = 'all';
   let healthRange: 'live' | HealthHistoryRange = 'live';
-  let healthCache: Partial<Record<HealthHistoryRange, HealthHistoryResponse>> = {};
-  let healthLoading = false;
+  let healthCache: Partial<Record<HealthHistoryRange, HealthHistoryResponse>> = initLiveHist
+    ? { '1h': initLiveHist }
+    : {};
+  let healthLoading = initHealthLoading;
   let healthReqSeq = 0;
   let lastUserScrollAt = 0;
   let termPinned = true;
-
-  const resolveTzParam = (): string | undefined => {
-    const active = getActiveTimeZone();
-    if (active) return active;
-    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; }
-  };
 
   registerCleanup(() => {
     healthProbe.stopPoll?.();
@@ -257,6 +280,26 @@ export async function renderDeviceDetail(ctx: RouteContext): Promise<void> {
     });
   };
 
+  const loadHealthHistory = (range: HealthHistoryRange) => {
+    const seq = ++healthReqSeq;
+    healthLoading = true;
+    const curPanel = ctx.root.querySelector('#dd-panel') as HTMLElement | null;
+    if (activeTab === 'metrics' && curPanel) paintMetricsPanel(curPanel);
+    api
+      .getHealthHistory({ range, device_id: device.id, tz: resolveTzParam(), dense: 1 })
+      .then((res) => {
+        if (!ctx.isStale() && seq === healthReqSeq) healthCache[range] = res;
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ctx.isStale() && seq === healthReqSeq) {
+          healthLoading = false;
+          const p = ctx.root.querySelector('#dd-panel') as HTMLElement | null;
+          if (activeTab === 'metrics' && p) paintMetricsPanel(p);
+        }
+      });
+  };
+
   const paintMetricsPanel = (panel: HTMLElement) => renderDeviceMetricsPanel(panel, {
     device,
     recentLogs,
@@ -266,14 +309,9 @@ export async function renderDeviceDetail(ctx: RouteContext): Promise<void> {
     setHealthRange: (r) => { healthRange = r; },
     getHealthCache: () => healthCache,
     getHealthLoading: () => healthLoading,
-    setHealthLoading: (v) => { healthLoading = v; },
-    nextHealthReqSeq: () => ++healthReqSeq,
-    getHealthReqSeq: () => healthReqSeq,
+    loadHealthHistory,
     getNetMode: () => netMode,
     setNetMode: (m) => { netMode = m; },
-    getActiveTab: () => activeTab,
-    resolveTzParam,
-    isStale: ctx.isStale,
     runHealthProbe,
   });
 
@@ -418,28 +456,7 @@ export async function renderDeviceDetail(ctx: RouteContext): Promise<void> {
     if (device.metrics) pushTelemetrySample(device.id, device.metrics);
     openHostTab({ id: device.id, name: device.name, platform: device.platform, status: device.status });
     paintHero();
-    if (healthRange !== 'live') {
-      const targetRange = healthRange;
-      const seq = ++healthReqSeq;
-      healthLoading = true;
-      api
-        .getHealthHistory({ range: targetRange, device_id: device.id, tz: resolveTzParam() })
-        .then((res) => {
-          if (!ctx.isStale() && seq === healthReqSeq) healthCache[targetRange] = res;
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (!ctx.isStale() && seq === healthReqSeq) {
-            healthLoading = false;
-            const p = ctx.root.querySelector('#dd-panel') as HTMLElement | null;
-            if (activeTab === 'metrics' && p) paintMetricsPanel(p);
-          }
-        });
-    }
-    if (activeTab === 'metrics') {
-      const panel = ctx.root.querySelector('#dd-panel') as HTMLElement | null;
-      if (panel) paintMetricsPanel(panel);
-    }
+    loadHealthHistory(healthRange === 'live' ? '1h' : healthRange);
   };
 
   const runHealthProbe = () => {
@@ -470,6 +487,7 @@ export async function renderDeviceDetail(ctx: RouteContext): Promise<void> {
   paintHero();
   paintSubNav();
   paintPanel();
+  if (warmDev) void hydrateFresh(true);
   if (shouldAutoProbe) {
     window.history?.replaceState?.(null, '', `#/devices/${encodeURIComponent(device.id)}?tab=${activeTab}`);
     void runHealthProbe();

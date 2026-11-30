@@ -2,8 +2,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::json::{parse_json, push_json_str};
-
 pub const DEFAULT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_POLL_INTERVAL: u64 = 5;
 pub const DEFAULT_HEARTBEAT_INTERVAL: u64 = 60;
@@ -101,9 +99,9 @@ pub fn default_paths(user_mode: bool) -> Paths {
     if cfg!(target_os = "linux") && is_openwrt() && (!user_mode || is_root_user()) {
         return Paths {
             config_dir: PathBuf::from("/etc/cslite-agent"),
-            config_file: PathBuf::from("/etc/cslite-agent/config.json"),
+            config_file: PathBuf::from("/etc/cslite-agent/config.env"),
             state_dir: PathBuf::from("/etc/cslite-agent"),
-            state_file: PathBuf::from("/etc/cslite-agent/state.json"),
+            state_file: PathBuf::from("/etc/cslite-agent/state.env"),
             log_file: PathBuf::from("/tmp/cslite-agent.log"),
         };
     }
@@ -111,17 +109,17 @@ pub fn default_paths(user_mode: bool) -> Paths {
     if !user_mode && is_root_user() {
         return Paths {
             config_dir: PathBuf::from("/etc/cslite-agent"),
-            config_file: PathBuf::from("/etc/cslite-agent/config.json"),
+            config_file: PathBuf::from("/etc/cslite-agent/config.env"),
             state_dir: PathBuf::from("/var/lib/cslite-agent"),
-            state_file: PathBuf::from("/var/lib/cslite-agent/state.json"),
+            state_file: PathBuf::from("/var/lib/cslite-agent/state.env"),
             log_file: PathBuf::from("/var/log/cslite-agent.log"),
         };
     }
 
     let dir = user_config_dir().join("cslite-agent");
     Paths {
-        config_file: dir.join("config.json"),
-        state_file: dir.join("state.json"),
+        config_file: dir.join("config.env"),
+        state_file: dir.join("state.env"),
         log_file: dir.join("cslite-agent.log"),
         config_dir: dir.clone(),
         state_dir: dir,
@@ -136,9 +134,9 @@ pub fn resolve_paths(explicit_config: &str, user_mode: bool) -> Paths {
         if !dir.is_empty() {
             let d = PathBuf::from(dir);
             p.config_dir = d.clone();
-            p.config_file = d.join("config.json");
+            p.config_file = d.join("config.env");
             p.state_dir = d.clone();
-            p.state_file = d.join("state.json");
+            p.state_file = d.join("state.env");
             p.log_file = d.join("cslite-agent.log");
         }
     }
@@ -242,64 +240,98 @@ pub fn load_config(ov: &CliOverrides) -> Result<Config, String> {
     Ok(cfg)
 }
 
+fn is_ident_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn unquote_kv(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        return s[1..s.len() - 1].to_string();
+    }
+    s.to_string()
+}
+
+pub fn push_env_line(buf: &mut String, key: &str, val: &str) {
+    buf.push_str(key);
+    buf.push('=');
+    let needs_quote = val.is_empty()
+        || val.bytes().any(|b| {
+            b.is_ascii_whitespace()
+                || matches!(b, b'#' | b'"' | b'\'' | b'\\' | b'$' | b'`')
+        });
+    if !needs_quote {
+        buf.push_str(val);
+    } else {
+        buf.push('"');
+        for ch in val.chars() {
+            match ch {
+                '\\' => buf.push_str("\\\\"),
+                '"' => buf.push_str("\\\""),
+                '\n' => buf.push_str("\\n"),
+                '\r' => buf.push_str("\\r"),
+                _ => buf.push(ch),
+            }
+        }
+        buf.push('"');
+    }
+    buf.push('\n');
+}
+
+/// Parses one `.env` (`KEY=VALUE`) or simple YAML (`key: value`) line.
+pub fn parse_kv_line(raw_line: &str) -> Option<(&str, String)> {
+    let line = raw_line.trim().strip_prefix('\u{feff}').unwrap_or(raw_line.trim());
+    if line.is_empty() || line.starts_with('#') || line == "---" {
+        return None;
+    }
+    let line = line.strip_prefix("export ").unwrap_or(line).trim();
+    if let Some((k, v)) = line.split_once('=') {
+        let key = k.trim();
+        if is_ident_key(key) {
+            return Some((key, unquote_kv(v)));
+        }
+    }
+    if let Some((k, v)) = line.split_once(':') {
+        let key = k.trim();
+        if is_ident_key(key) {
+            return Some((key, unquote_kv(v)));
+        }
+    }
+    None
+}
+
 fn load_config_file(path: &Path, cfg: &mut Config) -> Result<(), String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    if trimmed.starts_with('{') {
-        let doc = parse_json(trimmed).map_err(|e| format!("parse {}: {e}", path.display()))?;
-        if let Some(s) = doc.get("server").and_then(|v| v.as_str()) {
-            cfg.server = s.trim().to_string();
+    for line in raw.lines() {
+        if let Some((key, val)) = parse_kv_line(line) {
+            apply_kv(cfg, key, &val);
         }
-        if let Some(s) = doc.get("api_key").and_then(|v| v.as_str()) {
-            cfg.api_key = s.trim().to_string();
-        }
-        if let Some(s) = doc.get("name").and_then(|v| v.as_str()) {
-            cfg.name = s.trim().to_string();
-        }
-        if let Some(s) = doc.get("device_id").and_then(|v| v.as_str()) {
-            cfg.device_id = s.trim().to_string();
-        }
-        if let Some(s) = doc.get("user_agent").and_then(|v| v.as_str()) {
-            cfg.user_agent = s.trim().to_string();
-        }
-        if let Some(s) = doc.get("referer").and_then(|v| v.as_str()) {
-            cfg.referer = s.trim().to_string();
-        }
-        if let Some(n) = doc.get("poll_interval").and_then(|v| v.as_i64()) {
-            if n > 0 {
-                cfg.poll_interval = n as u64;
-                cfg.explicit_poll = true;
-            }
-        }
-        if let Some(n) = doc.get("heartbeat_interval").and_then(|v| v.as_i64()) {
-            if n > 0 {
-                cfg.heartbeat_interval = n as u64;
-                cfg.explicit_heartbeat = true;
-            }
-        }
-        if let Some(s) = doc.get("log_level").and_then(|v| v.as_str()) {
-            if !s.trim().is_empty() {
-                cfg.log_level = normalize_log_level(s);
-            }
-        }
-        return Ok(());
-    }
-
-    for line in trimmed.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let line = line.strip_prefix("export ").unwrap_or(line).trim();
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = v.trim().trim_matches('"').trim_matches('\'').trim();
-        apply_kv(cfg, key, val);
     }
     Ok(())
 }
@@ -328,13 +360,13 @@ fn apply_env(cfg: &mut Config) {
 
 fn apply_kv(cfg: &mut Config, key: &str, val: &str) {
     match key {
-        "CSLITE_SERVER" => cfg.server = val.to_string(),
-        "CSLITE_API_KEY" | "CSLITE_KEY" => cfg.api_key = val.to_string(),
-        "CSLITE_NAME" => cfg.name = val.to_string(),
-        "CSLITE_DEVICE_ID" => cfg.device_id = val.to_string(),
-        "CSLITE_USER_AGENT" => cfg.user_agent = val.to_string(),
-        "CSLITE_REFERER" => cfg.referer = val.to_string(),
-        "CSLITE_POLL_INTERVAL" => {
+        "CSLITE_SERVER" | "server" => cfg.server = val.to_string(),
+        "CSLITE_API_KEY" | "CSLITE_KEY" | "api_key" | "key" => cfg.api_key = val.to_string(),
+        "CSLITE_NAME" | "name" => cfg.name = val.to_string(),
+        "CSLITE_DEVICE_ID" | "device_id" => cfg.device_id = val.to_string(),
+        "CSLITE_USER_AGENT" | "user_agent" => cfg.user_agent = val.to_string(),
+        "CSLITE_REFERER" | "referer" => cfg.referer = val.to_string(),
+        "CSLITE_POLL_INTERVAL" | "poll_interval" => {
             if let Ok(n) = val.parse::<u64>() {
                 if n > 0 {
                     cfg.poll_interval = n;
@@ -342,7 +374,7 @@ fn apply_kv(cfg: &mut Config, key: &str, val: &str) {
                 }
             }
         }
-        "CSLITE_HEARTBEAT_INTERVAL" => {
+        "CSLITE_HEARTBEAT_INTERVAL" | "heartbeat_interval" => {
             if let Ok(n) = val.parse::<u64>() {
                 if n > 0 {
                     cfg.heartbeat_interval = n;
@@ -350,7 +382,7 @@ fn apply_kv(cfg: &mut Config, key: &str, val: &str) {
                 }
             }
         }
-        "CSLITE_LOG_LEVEL" => cfg.log_level = normalize_log_level(val),
+        "CSLITE_LOG_LEVEL" | "log_level" => cfg.log_level = normalize_log_level(val),
         _ => {}
     }
 }
@@ -364,12 +396,23 @@ pub fn normalize_log_level(s: &str) -> String {
 
 pub fn load_state(path: &Path) -> Result<AgentState, String> {
     let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let doc = parse_json(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
-    let agent_id = doc.get("agent_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let device_id = doc.get("device_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let server_url = doc.get("server_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut agent_id = String::new();
+    let mut device_id = String::new();
+    let mut server_url = String::new();
+    for line in raw.lines() {
+        if let Some((k, v)) = parse_kv_line(line) {
+            match k {
+                "CSLITE_AGENT_ID" | "AGENT_ID" | "agent_id" => agent_id = v,
+                "CSLITE_DEVICE_ID" | "DEVICE_ID" | "device_id" => device_id = v,
+                "CSLITE_SERVER_URL" | "SERVER_URL" | "server_url" | "CSLITE_SERVER" | "server" => {
+                    server_url = v;
+                }
+                _ => {}
+            }
+        }
+    }
     if agent_id.is_empty() || device_id.is_empty() {
-        return Err("state file incomplete: missing agent_id or device_id".into());
+        return Err("state file incomplete: missing CSLITE_AGENT_ID or CSLITE_DEVICE_ID".into());
     }
     Ok(AgentState {
         agent_id,
@@ -382,13 +425,10 @@ pub fn save_state(path: &Path, st: &AgentState) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     }
-    let mut buf = String::from("{\n  \"agent_id\": ");
-    push_json_str(&mut buf, &st.agent_id);
-    buf.push_str(",\n  \"device_id\": ");
-    push_json_str(&mut buf, &st.device_id);
-    buf.push_str(",\n  \"server_url\": ");
-    push_json_str(&mut buf, &st.server_url);
-    buf.push_str("\n}\n");
+    let mut buf = String::new();
+    push_env_line(&mut buf, "CSLITE_AGENT_ID", &st.agent_id);
+    push_env_line(&mut buf, "CSLITE_DEVICE_ID", &st.device_id);
+    push_env_line(&mut buf, "CSLITE_SERVER_URL", &st.server_url);
     write_atomic_file(path, buf.as_bytes(), 0o600)
 }
 

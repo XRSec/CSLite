@@ -48,9 +48,9 @@ function Resolve-AgentPaths {
         $dir = Join-Path $base "cslite-agent"
     }
 
-    $cfgFile = Join-Path $dir "config.json"
+    $cfgFile = Join-Path $dir "config.env"
     $stateDir = $dir
-    $stateFile = Join-Path $stateDir "state.json"
+    $stateFile = Join-Path $stateDir "state.env"
     $logFile = Join-Path $dir "cslite-agent.log"
 
     if (-not [string]::IsNullOrWhiteSpace($env:CSLITE_STATE_FILE)) {
@@ -64,7 +64,7 @@ function Resolve-AgentPaths {
         $dir = Split-Path -Parent $cfgFile
         if ([string]::IsNullOrWhiteSpace($env:CSLITE_CONFIG_DIR) -and [string]::IsNullOrWhiteSpace($env:CSLITE_STATE_FILE)) {
             $stateDir = $dir
-            $stateFile = Join-Path $dir "state.json"
+            $stateFile = Join-Path $dir "state.env"
             $logFile = Join-Path $dir "cslite-agent.log"
         }
     }
@@ -408,33 +408,92 @@ function Load-Config {
         Paths             = $paths
     }
 
+function Format-EnvValue {
+    param([string]$Val)
+    if ($null -eq $Val) { return '""' }
+    if ($Val -eq "" -or $Val -match '[\s"''\\#\$]') {
+        $escaped = $Val.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n')
+        return "`"$escaped`""
+    }
+    return $Val
+}
+
+function Parse-KvFile {
+    param([string]$Path)
+    $map = @{}
+    if (-not (Test-Path -LiteralPath $Path)) { return $map }
+    $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    foreach ($rawLine in ($raw -split "\r?\n")) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith('#') -or $line -eq '---') { continue }
+        if ($line.StartsWith('export ')) { $line = $line.Substring(7).Trim() }
+        $key = $null
+        $valRaw = $null
+        if ($line -match '^([A-Za-z0-9_-]+)\s*=\s*(.*)$') {
+            $key = $Matches[1].Trim()
+            $valRaw = $Matches[2].Trim()
+        } elseif ($line -match '^([A-Za-z0-9_-]+)\s*:\s*(.*)$') {
+            $key = $Matches[1].Trim()
+            $valRaw = $Matches[2].Trim()
+        } else {
+            continue
+        }
+        if ($valRaw.Length -ge 2 -and $valRaw.StartsWith('"') -and $valRaw.EndsWith('"')) {
+            $inner = $valRaw.Substring(1, $valRaw.Length - 2)
+            $inner = $inner.Replace('\"', '"').Replace('\n', "`n").Replace('\r', "`r").Replace('\\', '\')
+            $valRaw = $inner
+        } elseif ($valRaw.Length -ge 2 -and $valRaw.StartsWith("'") -and $valRaw.EndsWith("'")) {
+            $valRaw = $valRaw.Substring(1, $valRaw.Length - 2)
+        }
+        $map[$key] = $valRaw
+    }
+    return $map
+}
+
     if (Test-Path -LiteralPath $paths.ConfigFile) {
         try {
-            $raw = [System.IO.File]::ReadAllText($paths.ConfigFile, [System.Text.Encoding]::UTF8)
-            if (-not [string]::IsNullOrWhiteSpace($raw)) {
-                $fc = $raw | ConvertFrom-Json
-                if ($fc.server) { $cfg.Server = ([string]$fc.server).Trim() }
-                if ($fc.api_key) { $cfg.APIKey = ([string]$fc.api_key).Trim() }
-                if ($fc.name) { $cfg.Name = ([string]$fc.name).Trim() }
-                if ($fc.device_id) { $cfg.DeviceID = ([string]$fc.device_id).Trim() }
-                if ($fc.user_agent) { $cfg.UserAgent = ([string]$fc.user_agent).Trim() }
-                if ($fc.referer) { $cfg.Referer = ([string]$fc.referer).Trim() }
-                if ($fc.poll_interval -and [int]$fc.poll_interval -gt 0) {
-                    $cfg.PollInterval = [int]$fc.poll_interval
-                    if ($cfg.PollInterval -ne 5) { $cfg.ExplicitPoll = $true }
+            $fc = Parse-KvFile -Path $paths.ConfigFile
+            foreach ($k in @("CSLITE_SERVER", "server")) {
+                if ($fc.ContainsKey($k) -and $fc[$k]) { $cfg.Server = $fc[$k].Trim() }
+            }
+            foreach ($k in @("CSLITE_API_KEY", "CSLITE_KEY", "api_key", "key")) {
+                if ($fc.ContainsKey($k) -and $fc[$k]) { $cfg.APIKey = $fc[$k].Trim() }
+            }
+            foreach ($k in @("CSLITE_NAME", "name")) {
+                if ($fc.ContainsKey($k)) { $cfg.Name = $fc[$k].Trim() }
+            }
+            foreach ($k in @("CSLITE_DEVICE_ID", "device_id")) {
+                if ($fc.ContainsKey($k)) { $cfg.DeviceID = $fc[$k].Trim() }
+            }
+            foreach ($k in @("CSLITE_USER_AGENT", "user_agent")) {
+                if ($fc.ContainsKey($k)) { $cfg.UserAgent = $fc[$k].Trim() }
+            }
+            foreach ($k in @("CSLITE_REFERER", "referer")) {
+                if ($fc.ContainsKey($k)) { $cfg.Referer = $fc[$k].Trim() }
+            }
+            foreach ($k in @("CSLITE_POLL_INTERVAL", "poll_interval")) {
+                $n = 0
+                if ($fc.ContainsKey($k) -and [int]::TryParse($fc[$k], [ref]$n) -and $n -gt 0) {
+                    $cfg.PollInterval = $n
+                    if ($n -ne 5) { $cfg.ExplicitPoll = $true }
                 }
-                if ($fc.heartbeat_interval -and [int]$fc.heartbeat_interval -gt 0) {
-                    $cfg.HeartbeatInterval = [int]$fc.heartbeat_interval
-                    if ($cfg.HeartbeatInterval -ne 60) { $cfg.ExplicitHeartbeat = $true }
+            }
+            foreach ($k in @("CSLITE_HEARTBEAT_INTERVAL", "heartbeat_interval")) {
+                $n = 0
+                if ($fc.ContainsKey($k) -and [int]::TryParse($fc[$k], [ref]$n) -and $n -gt 0) {
+                    $cfg.HeartbeatInterval = $n
+                    if ($n -ne 60) { $cfg.ExplicitHeartbeat = $true }
                 }
-                if ($fc.log_level) { $cfg.LogLevel = ([string]$fc.log_level).Trim().ToLower() }
+            }
+            foreach ($k in @("CSLITE_LOG_LEVEL", "log_level")) {
+                if ($fc.ContainsKey($k) -and $fc[$k]) { $cfg.LogLevel = $fc[$k].Trim().ToLower() }
             }
         } catch {
             Write-Log -Level "WARN" -Message "Failed to parse config $($paths.ConfigFile): $($_.Exception.Message)"
         }
     }
 
-    # Env vars override config.json
+    # Env vars override config.env
     if (-not [string]::IsNullOrWhiteSpace($env:CSLITE_SERVER)) { $cfg.Server = $env:CSLITE_SERVER.Trim() }
     elseif ([string]::IsNullOrWhiteSpace($cfg.Server) -and -not [string]::IsNullOrWhiteSpace($env:AGENT_SERVER)) { $cfg.Server = $env:AGENT_SERVER.Trim() }
 
@@ -485,33 +544,34 @@ function Load-Config {
 
 function Save-Config {
     param([hashtable]$Cfg)
-    $obj = [ordered]@{
-        server             = $Cfg.Server
-        api_key            = $Cfg.APIKey
-        name               = $Cfg.Name
-        device_id          = $Cfg.DeviceID
-        poll_interval      = $Cfg.PollInterval
-        heartbeat_interval = $Cfg.HeartbeatInterval
-        log_level          = $Cfg.LogLevel
-    }
-    if (-not [string]::IsNullOrWhiteSpace($Cfg.UserAgent)) { $obj["user_agent"] = $Cfg.UserAgent }
-    if (-not [string]::IsNullOrWhiteSpace($Cfg.Referer)) { $obj["referer"] = $Cfg.Referer }
-    Write-Utf8Atomic -Path $Cfg.Paths.ConfigFile -Content (($obj | ConvertTo-Json -Depth 4) + "`n")
+    $lines = @(
+        "CSLITE_SERVER=$(Format-EnvValue $Cfg.Server)"
+        "CSLITE_API_KEY=$(Format-EnvValue $Cfg.APIKey)"
+        "CSLITE_NAME=$(Format-EnvValue $Cfg.Name)"
+        "CSLITE_DEVICE_ID=$(Format-EnvValue $Cfg.DeviceID)"
+        "CSLITE_POLL_INTERVAL=$($Cfg.PollInterval)"
+        "CSLITE_HEARTBEAT_INTERVAL=$($Cfg.HeartbeatInterval)"
+        "CSLITE_LOG_LEVEL=$(Format-EnvValue $Cfg.LogLevel)"
+    )
+    if (-not [string]::IsNullOrWhiteSpace($Cfg.UserAgent)) { $lines += "CSLITE_USER_AGENT=$(Format-EnvValue $Cfg.UserAgent)" }
+    if (-not [string]::IsNullOrWhiteSpace($Cfg.Referer)) { $lines += "CSLITE_REFERER=$(Format-EnvValue $Cfg.Referer)" }
+    Write-Utf8Atomic -Path $Cfg.Paths.ConfigFile -Content (($lines -join "`n") + "`n")
 }
 
 function Load-State {
     param([string]$StatePath, [string]$BaseUrl, [string]$ConfiguredDeviceId)
     if (-not (Test-Path -LiteralPath $StatePath)) { return $null }
     try {
-        $raw = [System.IO.File]::ReadAllText($StatePath, [System.Text.Encoding]::UTF8)
-        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
-        $st = $raw | ConvertFrom-Json
-        if ([string]::IsNullOrWhiteSpace($st.agent_id) -or [string]::IsNullOrWhiteSpace($st.device_id)) { return $null }
-        if ($st.server_url -ne $BaseUrl) { return $null }
-        if (-not [string]::IsNullOrWhiteSpace($ConfiguredDeviceId) -and $st.device_id -ne $ConfiguredDeviceId) { return $null }
+        $st = Parse-KvFile -Path $StatePath
+        $agId = if ($st.ContainsKey("CSLITE_AGENT_ID")) { $st["CSLITE_AGENT_ID"] } elseif ($st.ContainsKey("agent_id")) { $st["agent_id"] } else { "" }
+        $devId = if ($st.ContainsKey("CSLITE_DEVICE_ID")) { $st["CSLITE_DEVICE_ID"] } elseif ($st.ContainsKey("device_id")) { $st["device_id"] } else { "" }
+        $srvUrl = if ($st.ContainsKey("CSLITE_SERVER_URL")) { $st["CSLITE_SERVER_URL"] } elseif ($st.ContainsKey("server_url")) { $st["server_url"] } else { "" }
+        if ([string]::IsNullOrWhiteSpace($agId) -or [string]::IsNullOrWhiteSpace($devId)) { return $null }
+        if ($srvUrl -ne $BaseUrl) { return $null }
+        if (-not [string]::IsNullOrWhiteSpace($ConfiguredDeviceId) -and $devId -ne $ConfiguredDeviceId) { return $null }
         return @{
-            AgentID  = [string]$st.agent_id
-            DeviceID = [string]$st.device_id
+            AgentID  = [string]$agId
+            DeviceID = [string]$devId
         }
     } catch {
         return $null
@@ -520,12 +580,12 @@ function Load-State {
 
 function Save-State {
     param([string]$StatePath, [string]$AgentID, [string]$DeviceID, [string]$BaseUrl)
-    $obj = [ordered]@{
-        agent_id   = $AgentID
-        device_id  = $DeviceID
-        server_url = $BaseUrl
-    }
-    Write-Utf8Atomic -Path $StatePath -Content (($obj | ConvertTo-Json -Depth 4) + "`n")
+    $lines = @(
+        "CSLITE_AGENT_ID=$(Format-EnvValue $AgentID)"
+        "CSLITE_DEVICE_ID=$(Format-EnvValue $DeviceID)"
+        "CSLITE_SERVER_URL=$(Format-EnvValue $BaseUrl)"
+    )
+    Write-Utf8Atomic -Path $StatePath -Content (($lines -join "`n") + "`n")
 }
 
 function Apply-ServerIntervals {
@@ -906,7 +966,7 @@ switch ($cli.Subcmd) {
     "run" {
         $cfg = Load-Config -Cli $cli
         if ([string]::IsNullOrWhiteSpace($cfg.Server) -or [string]::IsNullOrWhiteSpace($cfg.APIKey)) {
-            throw "server URL and API key are required (--server / --key, env CSLITE_SERVER / CSLITE_API_KEY, or config.json)"
+            throw "server URL and API key are required (--server / --key, env CSLITE_SERVER / CSLITE_API_KEY, or config.env)"
         }
         $baseUrl = Normalize-ServerUrl -Raw $cfg.Server
         $plat = Get-PlatformInfo

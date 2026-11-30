@@ -216,15 +216,15 @@ parse_flags() {
 	if [ "$cfg_flag_set" -eq 1 ] && [ -z "${CSLITE_CONFIG_DIR:-}" ]; then
 		CONFIG_DIR="$(path_dir "$CONFIG_FILE")"
 		if [ -z "${CSLITE_STATE_FILE:-}" ]; then
-			STATE_FILE="${CONFIG_DIR}/state.json"
+			STATE_FILE="${CONFIG_DIR}/state.env"
 		fi
 		TMP_DIR="$(pick_tmp_dir)"
 		PID_FILE="${TMP_DIR}/cslite-agent-lite.pid"
 	elif [ "$USER_MODE" -eq 1 ] && [ -z "${CSLITE_CONFIG_DIR:-}" ] && [ -z "${CSLITE_CONFIG:-}" ] && [ "$cfg_flag_set" -eq 0 ]; then
 		CONFIG_DIR="$(default_config_dir)"
-		CONFIG_FILE="${CONFIG_DIR}/config.json"
+		CONFIG_FILE="${CONFIG_DIR}/config.env"
 		if [ -z "${CSLITE_STATE_FILE:-}" ]; then
-			STATE_FILE="${CONFIG_DIR}/state.json"
+			STATE_FILE="${CONFIG_DIR}/state.env"
 		fi
 		TMP_DIR="$(pick_tmp_dir)"
 		PID_FILE="${TMP_DIR}/cslite-agent-lite.pid"

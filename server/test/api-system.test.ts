@@ -637,6 +637,9 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
       allow_registration: boolean;
       allow_registration_source: string;
       env_allow_registration: boolean | null;
+      github_token_configured: boolean;
+      github_token_source: string;
+      env_github_token_configured: boolean;
     }>(app, '/api/system/info');
     expect(before.body.data.heartbeat_interval).toBe(300);
     expect(before.body.data.heartbeat_interval_source).toBe('env');
@@ -647,6 +650,9 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     expect(before.body.data.allow_registration).toBe(true);
     expect(before.body.data.allow_registration_source).toBe('env');
     expect(before.body.data.env_allow_registration).toBe(true);
+    expect(before.body.data.github_token_configured).toBe(false);
+    expect(before.body.data.github_token_source).toBe('default');
+    expect(before.body.data.env_github_token_configured).toBe(false);
 
     const updated = await reqJson<{
       heartbeat_interval: number;
@@ -658,6 +664,11 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
       allow_registration: boolean;
       allow_registration_source: string;
       env_allow_registration: boolean | null;
+      auto_upgrade: boolean;
+      auto_upgrade_source: string;
+      github_token_configured: boolean;
+      github_token_source: string;
+      agent_version: string;
     }>(app, '/api/system/settings', {
       method: 'PUT',
       headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
@@ -665,6 +676,8 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
         heartbeat_interval: 60,
         poll_interval: 5,
         allow_registration: false,
+        auto_upgrade: false,
+        github_token: 'ghp_test_token_123',
       }),
     });
     expect(updated.res.status).toBe(200);
@@ -676,6 +689,12 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     expect(updated.body.data.env_poll_interval).toBe(15);
     expect(updated.body.data.allow_registration).toBe(false);
     expect(updated.body.data.allow_registration_source).toBe('setting');
+    expect(updated.body.data.auto_upgrade).toBe(false);
+    expect(updated.body.data.auto_upgrade_source).toBe('setting');
+    expect(updated.body.data.github_token_configured).toBe(true);
+    expect(updated.body.data.github_token_source).toBe('setting');
+    expect(JSON.stringify(updated.body.data)).not.toContain('ghp_test_token_123');
+    expect(updated.body.data.agent_version).toMatch(/^v\d+\.\d+\.\d+$/);
 
     const keyRes = await reqJson<{ api_key: string }>(app, '/api/auth/key', {
       method: 'POST',
@@ -696,6 +715,10 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
       poll_interval_source: string;
       allow_registration: boolean;
       allow_registration_source: string;
+      auto_upgrade: boolean;
+      auto_upgrade_source: string;
+      github_token_configured: boolean;
+      github_token_source: string;
     }>(app, '/api/system/settings', {
       method: 'PATCH',
       headers: { Cookie: `cslite_session=${cookie}`, 'Content-Type': 'application/json' },
@@ -703,6 +726,8 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
         heartbeat_interval: null,
         poll_interval: null,
         allow_registration: null,
+        auto_upgrade: null,
+        github_token: null,
       }),
     });
     expect(reset.res.status).toBe(200);
@@ -712,6 +737,10 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     expect(reset.body.data.poll_interval_source).toBe('env');
     expect(reset.body.data.allow_registration).toBe(true);
     expect(reset.body.data.allow_registration_source).toBe('env');
+    expect(reset.body.data.auto_upgrade).toBe(true);
+    expect(reset.body.data.auto_upgrade_source).toBe('default');
+    expect(reset.body.data.github_token_configured).toBe(false);
+    expect(reset.body.data.github_token_source).toBe('default');
   });
 
   it('serves UI shell with ETag/304 and immutable hashed JS/CSS assets', async () => {

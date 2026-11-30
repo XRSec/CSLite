@@ -88,16 +88,24 @@ verify_shell_script() {
 	esac
 }
 
-json_quote() {
-	esc="$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-	printf '"%s"' "$esc"
+env_quote() {
+	_v="${1:-}"
+	case "$_v" in
+		''|*[[:space:]\"\'\\\#\$]*)
+			_e="$(printf '%s' "$_v" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+			printf '"%s"' "$_e"
+			;;
+		*)
+			printf '%s' "$_v"
+			;;
+	esac
 }
 
 xml_escape() {
 	printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
 }
 
-write_config_json() {
+write_config_env() {
 	cfg_file="$1"
 	p_int="${POLL_INTERVAL:-5}"
 	h_int="${HEARTBEAT_INTERVAL:-60}"
@@ -106,15 +114,13 @@ write_config_json() {
 	mkdir -p "$(path_dir "$cfg_file")"
 	tmp_cfg="${cfg_file}.tmp.$$"
 	cat > "$tmp_cfg" <<EOF
-{
-  "server": $(json_quote "$SERVER"),
-  "api_key": $(json_quote "$API_KEY"),
-  "name": $(json_quote "$DEVICE_NAME"),
-  "device_id": $(json_quote "$DEVICE_ID"),
-  "poll_interval": ${p_int},
-  "heartbeat_interval": ${h_int},
-  "log_level": "info"
-}
+CSLITE_SERVER=$(env_quote "$SERVER")
+CSLITE_API_KEY=$(env_quote "$API_KEY")
+CSLITE_NAME=$(env_quote "$DEVICE_NAME")
+CSLITE_DEVICE_ID=$(env_quote "$DEVICE_ID")
+CSLITE_POLL_INTERVAL=${p_int}
+CSLITE_HEARTBEAT_INTERVAL=${h_int}
+CSLITE_LOG_LEVEL=info
 EOF
 	chmod 600 "$tmp_cfg" 2>/dev/null || true
 	mv "$tmp_cfg" "$cfg_file"

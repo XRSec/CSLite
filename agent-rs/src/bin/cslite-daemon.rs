@@ -22,7 +22,7 @@ Commands:
   version   Print version and TLS mode
 
 Options:
-  --config <path>     Path to config.json
+  --config <path>     Path to config.env
   --agent-bin <path>  Path to cslite-agent binary
   --user              Use user-scoped paths"
     );
@@ -99,7 +99,7 @@ fn main() {
                 .unwrap_or_else(|| "not found".to_string());
             println!("Config Path:  {}", paths.config_file.display());
             println!("State Dir:    {}", paths.state_dir.display());
-            println!("Upgrade File: {}", paths.state_dir.join("upgrade.json").display());
+            println!("Upgrade File: {}", paths.state_dir.join("upgrade.env").display());
             println!("Agent Binary: {resolved_agent}");
             if candidates.len() > 1 {
                 let fallbacks: Vec<String> = candidates[1..].iter().map(|p| p.display().to_string()).collect();
@@ -111,13 +111,15 @@ fn main() {
                 eprintln!("error: --url is required for upgrade");
                 process::exit(2);
             }
-            let upg_path = paths.state_dir.join("upgrade.json");
+            let upg_path = paths.state_dir.join("upgrade.env");
             if let Err(e) = write_upgrade_request(
                 &upg_path,
                 &UpgradeRequest {
                     url: upg_url,
                     version: upg_ver,
                     target: upg_target,
+                    sha256: String::new(),
+                    auto: false,
                 },
             ) {
                 eprintln!("error: {e}");

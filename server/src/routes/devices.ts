@@ -38,7 +38,9 @@ import {
   validateOwnedGroupIds,
   type DeviceRow,
 } from '../lib/device-helpers';
-import { buildUpgradeCommand } from '../lib/device-upgrade';
+import { clearDeviceUpgradeSkips } from '../lib/auto-upgrade';
+import { enqueueDeviceUpgradeCommand } from '../lib/device-upgrade';
+import { fetchReleaseAssetDigests } from '../lib/github-release';
 import { buildDeviceHealthHistory, isValidHealthRange } from '../lib/health-history';
 import { writeAuditLog } from '../lib/reconcile';
 import {
@@ -683,38 +685,31 @@ export function createDeviceRoutes(): Hono<AppEnv> {
     }
 
     const origin = getRequestOrigin(c);
-    const { shell, content } = buildUpgradeCommand(
+    const nowIso = new Date().toISOString();
+    await clearDeviceUpgradeSkips(driver, row.id, version);
+    let releaseLookup: { found: boolean; digests?: Record<string, string> } = {
+      found: true,
+      digests: undefined,
+    };
+    if (!binUrl && body.lite !== true) {
+      const rt = await resolveRuntimeConfig(driver, config);
+      const digestCfg =
+        rt.githubToken !== config.githubToken ? { ...config, githubToken: rt.githubToken } : config;
+      releaseLookup = await fetchReleaseAssetDigests(digestCfg, version);
+    }
+    const { commandId: cmdId, executionId: execId } = await enqueueDeviceUpgradeCommand({
+      driver,
       origin,
-      row.platform,
+      deviceId: row.id,
+      deviceName: row.name,
+      platform: row.platform,
+      userId: user.id,
       version,
       binUrl,
-      body.lite === true,
-    );
-
-    const nowIso = new Date().toISOString();
-    const cmdId = generateId('cmd');
-    const execId = generateId('exec');
-    const resId = generateId('res');
-    const cmdName = `agent-upgrade: ${row.name} (${version})`;
-
-    await driver.batch([
-      {
-        sql: "INSERT INTO commands (id, name, type, schedule, content, target_type, target_ids_json, timeout, shell, env_vars_json, status, next_run_at, created_by, created_at, updated_at) VALUES (?, ?, 'immediate', '', ?, 'devices', ?, 120, ?, NULL, 'pending', NULL, ?, ?, ?)",
-        params: [cmdId, cmdName, content, JSON.stringify([row.id]), shell, user.id, nowIso, nowIso],
-      },
-      {
-        sql: "INSERT INTO command_targets (command_id, target_type, target_id) VALUES (?, 'devices', ?)",
-        params: [cmdId, row.id],
-      },
-      {
-        sql: "INSERT INTO executions (id, command_id, status, scheduled_for, started_at, completed_at, created_at) VALUES (?, ?, 'queued', NULL, ?, NULL, ?)",
-        params: [execId, cmdId, nowIso, nowIso],
-      },
-      {
-        sql: "INSERT INTO execution_results (id, execution_id, command_id, device_id, status, exit_code, output, log_content, timeout_at, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'queued', 0, '', NULL, NULL, NULL, NULL, ?, ?)",
-        params: [resId, execId, cmdId, row.id, nowIso, nowIso],
-      },
-    ]);
+      lite: body.lite === true,
+      sha256Map: releaseLookup.digests,
+      nowIso,
+    });
 
     await writeAuditLog(driver, {
       userId: user.id,

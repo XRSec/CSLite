@@ -1,3 +1,6 @@
+import type { SqlDriver } from '../db/driver';
+import { generateId } from './crypto';
+
 function shSingleQuote(v: string): string {
   return `'${v.replace(/'/g, "'\\''")}'`;
 }
@@ -6,12 +9,35 @@ function psSingleQuote(v: string): string {
   return `'${v.replace(/'/g, "''")}'`;
 }
 
+function formatSha256MapArg(
+  sha256Map: Record<string, string> | undefined,
+  platform: string,
+): string {
+  if (!sha256Map) return '';
+  const p = platform.toLowerCase();
+  const prefix = p.includes('mac') || p.includes('darwin')
+    ? 'cslite-agent-darwin-'
+    : p.includes('win')
+      ? 'cslite-agent-windows-'
+      : 'cslite-agent-linux-';
+
+  const entries = Object.entries(sha256Map).filter(
+    ([name, hex]) => /^[A-Za-z0-9._-]+$/.test(name) && /^[0-9a-f]{64}$/i.test(hex),
+  );
+  if (entries.length === 0) return '';
+  const filtered = entries.filter(([name]) => name.startsWith(prefix));
+  const chosen = filtered.length > 0 ? filtered : entries;
+  return chosen.map(([name, hex]) => `${name}=${hex.toLowerCase()}`).join(',');
+}
+
 export function buildUpgradeCommand(
   origin: string,
   platform: string,
   version: string,
   binUrl?: string,
   lite?: boolean,
+  auto?: boolean,
+  sha256Map?: Record<string, string>,
 ): { shell: string; content: string } {
   if (platform.toLowerCase().includes('win')) {
     const psArgs = [`-Server ${psSingleQuote(origin)}`, `-Version ${psSingleQuote(version)}`];
@@ -32,6 +58,9 @@ export function buildUpgradeCommand(
   const args = [`--server ${shSingleQuote(origin)}`, `--version ${shSingleQuote(version)}`];
   if (binUrl) args.push(`--bin-url ${shSingleQuote(binUrl)}`);
   if (lite) args.push('--lite');
+  if (auto) args.push('--auto');
+  const mapArg = !binUrl && !lite ? formatSha256MapArg(sha256Map, platform) : '';
+  if (mapArg) args.push(`--sha256-map ${shSingleQuote(mapArg)}`);
   const url = `${origin}/u`;
   const qUrl = shSingleQuote(url);
   let parsedHost = 'localhost';
@@ -73,4 +102,70 @@ export function buildUpgradeCommand(
       `fi; ` +
       `echo "Upgrade scheduled (version: ${version}); log: /tmp/cslite-upgrade.log"`,
   };
+}
+
+export interface EnqueueUpgradeInput {
+  driver: SqlDriver;
+  origin: string;
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  userId: number;
+  version: string;
+  binUrl?: string;
+  lite?: boolean;
+  auto?: boolean;
+  sha256Map?: Record<string, string>;
+  nowIso: string;
+}
+
+/**
+ * Builds and persists an immediate agent-upgrade command + queued execution for a device.
+ */
+export async function enqueueDeviceUpgradeCommand(
+  input: EnqueueUpgradeInput,
+): Promise<{ commandId: string; executionId: string; resultId: string }> {
+  const { shell, content } = buildUpgradeCommand(
+    input.origin,
+    input.platform,
+    input.version,
+    input.binUrl,
+    input.lite,
+    input.auto,
+    input.sha256Map,
+  );
+  const commandId = generateId('cmd');
+  const executionId = generateId('exec');
+  const resultId = generateId('res');
+  const cmdName = `agent-upgrade: ${input.deviceName} (${input.version})`;
+
+  await input.driver.batch([
+    {
+      sql: "INSERT INTO commands (id, name, type, schedule, content, target_type, target_ids_json, timeout, shell, env_vars_json, status, next_run_at, created_by, created_at, updated_at) VALUES (?, ?, 'immediate', '', ?, 'devices', ?, 120, ?, NULL, 'pending', NULL, ?, ?, ?)",
+      params: [
+        commandId,
+        cmdName,
+        content,
+        JSON.stringify([input.deviceId]),
+        shell,
+        input.userId,
+        input.nowIso,
+        input.nowIso,
+      ],
+    },
+    {
+      sql: "INSERT INTO command_targets (command_id, target_type, target_id) VALUES (?, 'devices', ?)",
+      params: [commandId, input.deviceId],
+    },
+    {
+      sql: "INSERT INTO executions (id, command_id, status, scheduled_for, started_at, completed_at, created_at) VALUES (?, ?, 'queued', NULL, ?, NULL, ?)",
+      params: [executionId, commandId, input.nowIso, input.nowIso],
+    },
+    {
+      sql: "INSERT INTO execution_results (id, execution_id, command_id, device_id, status, exit_code, output, log_content, timeout_at, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'queued', 0, '', NULL, NULL, NULL, NULL, ?, ?)",
+      params: [resultId, executionId, commandId, input.deviceId, input.nowIso, input.nowIso],
+    },
+  ]);
+
+  return { commandId, executionId, resultId };
 }

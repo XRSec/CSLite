@@ -6,6 +6,7 @@ import type {
 } from '../../../shared/types';
 import type { SqlDriver, SqlStatement } from '../db/driver';
 import type { AppEnv } from '../middleware/auth';
+import { maybeDispatchAutoUpgrade } from './auto-upgrade';
 import { nextCronAfter } from './cron';
 import { generateId } from './crypto';
 import { loadDeviceGroupIdsMap, uniqueStrings } from './device-groups';
@@ -17,6 +18,8 @@ import type { ResolvedRuntimeConfig } from './runtime-settings';
 export interface AgentDeviceRow {
   agent_id: string;
   device_id: string;
+  device_name?: string;
+  platform?: string;
   owner_id: number;
   device_status: string;
   device_last_seen: string;
@@ -272,6 +275,26 @@ export async function persistAgentTelemetry(
         { ip_address: nextIp, agent_version: nextVersion, metrics: metricsObj },
         nowIso,
       );
+    }
+  }
+
+  const reportedVersion =
+    typeof telemetry.version === 'string' && telemetry.version.trim()
+      ? telemetry.version.trim().slice(0, 64)
+      : '';
+  if (reportedVersion) {
+    try {
+      await maybeDispatchAutoUpgrade(
+        c,
+        driver,
+        c.get('config'),
+        runtimeCfg,
+        row,
+        reportedVersion,
+        nowIso,
+      );
+    } catch {
+      // Auto-upgrade dispatch must never fail heartbeat/telemetry ingestion.
     }
   }
 }

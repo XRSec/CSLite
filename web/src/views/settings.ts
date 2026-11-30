@@ -30,6 +30,7 @@ import {
   val,
 } from '../components/ui';
 import { icons } from '../icons';
+import { loadViewCache, saveCachedSystemInfo, saveViewCache } from '../lib/fleet-cache';
 import type { RouteContext } from '../router';
 import {
   clearCachedDeployKey,
@@ -46,12 +47,15 @@ import { esc, formatDate, formatRelativeZh, getActiveTimeZone, TIMEZONE_PRESETS 
 
 export async function renderSettings(ctx: RouteContext): Promise<void> {
   const isAdmin = Number(state.user?.role) === UserRole.ADMIN;
-  let keys: ApiKeyDTO[] = [];
-  let users: UserDTO[] = [];
-  let sysInfo: SystemInfoDTO | null = null;
-  let healthOk = false;
+  const uid = state.user?.id;
+  const cached = loadViewCache<{ keys: ApiKeyDTO[]; users: UserDTO[]; healthOk: boolean }>(uid, 'settings');
+  let keys: ApiKeyDTO[] = cached?.keys ?? [];
+  let users: UserDTO[] = cached?.users ?? [];
+  let sysInfo: SystemInfoDTO | null = state.systemInfo;
+  let healthOk = cached?.healthOk ?? Boolean(sysInfo);
+  let lastSig = '';
 
-  const load = async () => {
+  const load = async (silent = false) => {
     try {
       const [kRes, sRes, hRes, uRes] = await Promise.all([
         api.listApiKeys().catch(() => [] as ApiKeyDTO[]),
@@ -61,16 +65,22 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
       ]);
       if (ctx.isStale()) return;
       keys = kRes;
-      sysInfo = sRes;
       if (sRes) {
+        sysInfo = sRes;
         state.systemInfo = sRes;
+        saveCachedSystemInfo(sRes);
         syncActiveTimeZone();
       }
       healthOk = hRes;
       users = uRes?.users ?? [];
-      paint();
+      saveViewCache(uid, 'settings', { keys, users, healthOk });
+      const sig = JSON.stringify([keys, users, sysInfo, healthOk]);
+      if (sig !== lastSig) {
+        lastSig = sig;
+        paint();
+      }
     } catch (err) {
-      if (!ctx.isStale()) toast(err instanceof ApiError ? err.message : '加载设置失败', 'err');
+      if (!silent && !ctx.isStale()) toast(err instanceof ApiError ? err.message : '加载设置失败', 'err');
     }
   };
 
@@ -145,11 +155,11 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
       if (source === 'setting') {
         const tip =
           envValue !== null
-            ? `已覆盖环境变量\n${envName} = ${envValue}`
-            : `数据库主动配置\n已覆盖系统默认 (${defaultText})，环境变量 ${envName} 未设置`;
+            ? `已覆盖 ${envName}=${envValue}`
+            : `已覆盖默认 (${defaultText})，未设 ${envName}`;
         badgeHtml = `<span class="tag tag-accent ovr-plus tip-trig" tabindex="0" data-hover-tip="${esc(tip)}">+1</span>`;
       } else if (source === 'env') {
-        const tip = `来自环境变量\n${envName} = ${envValue ?? ''}`;
+        const tip = `环境变量 ${envName}=${envValue ?? ''}`;
         badgeHtml = `<span class="tag tip-trig" tabindex="0" data-hover-tip="${esc(tip)}">环境变量</span>`;
       } else {
         badgeHtml = hTag('默认');
@@ -166,81 +176,46 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
     const retText = retDays > 0 ? `${retDays} 天` : '不自动清理';
     const lastClean = sysInfo?.last_cleanup_at ? ` · 上次 ${formatRelativeZh(sysInfo.last_cleanup_at)}` : '';
 
+    const settingVal = (
+      displayHtml: string,
+      source: string | undefined,
+      envName: string,
+      envValue: string | null,
+      defaultText: string,
+      editKey: SysEditKey,
+      extraHtml = '',
+    ) =>
+      hRw(`${displayHtml}${srcTag({ source, envName, envValue, defaultText, editKey })}${extraHtml}`);
+
+    const boolVal = (
+      enabled: boolean,
+      source: string | undefined,
+      envVal: boolean | null | undefined,
+      envName: string,
+      editKey: SysEditKey,
+    ) =>
+      settingVal(
+        `<span>${enabled ? '已开启' : '已关闭'}</span>`,
+        source,
+        envName,
+        envVal != null ? (envVal ? 'true (已开启)' : 'false (已关闭)') : null,
+        '已开启',
+        editKey,
+      );
+
     const sysBody = sysInfo
       ? infoGridHtml([
           ['系统版本', hMono(esc(sysInfo.version))],
+          ['目标探针版本', hMono(esc(sysInfo.agent_version || '—'))],
           ['运行环境', hTag(esc(sysInfo.runtime))],
           ['数据库方言', hTag(esc(sysInfo.db_dialect))],
-          [
-            '探针自动注册',
-            hRw(
-              `<span>${sysInfo.allow_registration ? '已开启' : '已关闭'}</span>${srcTag({
-                source: sysInfo.allow_registration_source,
-                envName: 'CSLITE_ALLOW_REGISTRATION',
-                envValue:
-                  sysInfo.env_allow_registration != null
-                    ? sysInfo.env_allow_registration
-                      ? 'true (已开启)'
-                      : 'false (已关闭)'
-                    : null,
-                defaultText: '已开启',
-                editKey: 'allow_registration',
-              })}`,
-            ),
-          ],
-          [
-            '心跳间隔',
-            hRw(
-              `${hMono(`${esc(sysInfo.heartbeat_interval)}s`, ' num')}${srcTag({
-                source: sysInfo.heartbeat_interval_source,
-                envName: 'CSLITE_HEARTBEAT_INTERVAL',
-                envValue: sysInfo.env_heartbeat_interval != null ? `${sysInfo.env_heartbeat_interval}s` : null,
-                defaultText: '60s',
-                editKey: 'heartbeat_interval',
-              })}`,
-            ),
-          ],
-          [
-            '轮询间隔',
-            hRw(
-              `${hMono(`${esc(sysInfo.poll_interval)}s`, ' num')}${srcTag({
-                source: sysInfo.poll_interval_source,
-                envName: 'CSLITE_POLL_INTERVAL',
-                envValue: sysInfo.env_poll_interval != null ? `${sysInfo.env_poll_interval}s` : null,
-                defaultText: '10s',
-                editKey: 'poll_interval',
-              })}`,
-            ),
-          ],
-          [
-            '系统时区',
-            hRw(
-              `${hMono(esc(sysInfo.timezone))}${srcTag({
-                source: sysInfo.timezone_source,
-                envName: 'CSLITE_TIMEZONE / TZ',
-                envValue: sysInfo.env_timezone ?? null,
-                defaultText: 'UTC',
-                editKey: 'timezone',
-              })}`,
-            ),
-          ],
-          [
-            '日志保留',
-            hRw(
-              `${hMono(esc(retText), ' num')}${srcTag({
-                source: sysInfo.log_retention_source,
-                envName: 'CSLITE_LOG_RETENTION_DAYS',
-                envValue:
-                  sysInfo.env_log_retention_days != null
-                    ? sysInfo.env_log_retention_days > 0
-                      ? `${sysInfo.env_log_retention_days} 天`
-                      : '0 (不自动清理)'
-                    : null,
-                defaultText: '30 天',
-                editKey: 'log_retention_days',
-              })}${lastClean ? hMs(esc(lastClean), ' t2xs') : ''}`,
-            ),
-          ],
+          ['探针自动注册', boolVal(sysInfo.allow_registration, sysInfo.allow_registration_source, sysInfo.env_allow_registration, 'CSLITE_ALLOW_REGISTRATION', 'allow_registration')],
+          ['探针自动升级', boolVal(sysInfo.auto_upgrade !== false, sysInfo.auto_upgrade_source, sysInfo.env_auto_upgrade, 'CSLITE_AUTO_UPGRADE', 'auto_upgrade')],
+          ['GitHub Token', settingVal(`<span>${sysInfo.github_token_configured ? '已配置' : '未配置'}</span>`, sysInfo.github_token_source, 'CSLITE_GITHUB_TOKEN / GITHUB_TOKEN', sysInfo.env_github_token_configured ? '已配置' : null, '未配置', 'github_token')],
+          ['心跳间隔', settingVal(hMono(`${esc(sysInfo.heartbeat_interval)}s`, ' num'), sysInfo.heartbeat_interval_source, 'CSLITE_HEARTBEAT_INTERVAL', sysInfo.env_heartbeat_interval != null ? `${sysInfo.env_heartbeat_interval}s` : null, '60s', 'heartbeat_interval')],
+          ['轮询间隔', settingVal(hMono(`${esc(sysInfo.poll_interval)}s`, ' num'), sysInfo.poll_interval_source, 'CSLITE_POLL_INTERVAL', sysInfo.env_poll_interval != null ? `${sysInfo.env_poll_interval}s` : null, '10s', 'poll_interval')],
+          ['系统时区', settingVal(hMono(esc(sysInfo.timezone)), sysInfo.timezone_source, 'CSLITE_TIMEZONE / TZ', sysInfo.env_timezone ?? null, 'UTC', 'timezone')],
+          ['日志保留', settingVal(hMono(esc(retText), ' num'), sysInfo.log_retention_source, 'CSLITE_LOG_RETENTION_DAYS', sysInfo.env_log_retention_days != null ? (sysInfo.env_log_retention_days > 0 ? `${sysInfo.env_log_retention_days} 天` : '0 (不自动清理)') : null, '30 天', 'log_retention_days', lastClean ? hMs(esc(lastClean), ' t2xs') : '')],
           ['服务端时间', hRw(`${hMono(esc(formatDate(sysInfo.server_time)), ' txs num')}${hTag(esc(dispTz || '本地时区'))}`)],
         ])
       : hMut('系统运行信息暂不可用。');
@@ -265,7 +240,7 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
     }
 
     const tzAdminHtml = isAdmin
-      ? `<div class="rb gxs wrap mt-1"><span class="mut t2xs">生效优先级：数据库主动配置（+1） &gt; 环境变量 &gt; 系统默认；可点击上方「编辑」图标修改</span>${btn(`${icons.trash()} 立即清理过期日志`, 'id="btn-run-cleanup"', 'bsm bg')}</div><div id="cleanup-confirm-box" class="card-inset rb gxs wrap hidden"><span class="txs">确定清理超过保留期的历史执行日志、设备事件、审计记录与过期会话吗？（不可恢复）</span><div class="row gxs">${btn('取消', 'id="btn-cleanup-cancel"', 'bxs bg')}${btn('确认清理', 'id="btn-cleanup-confirm"', 'bxs be')}</div></div>`
+      ? `<div class="rb gxs wrap mt-1"><span class="mut t2xs">优先级：数据库 (+1) &gt; 环境变量 &gt; 默认，点击「编辑」修改</span>${btn(`${icons.trash()} 立即清理过期日志`, 'id="btn-run-cleanup"', 'bsm bg')}</div><div id="cleanup-confirm-box" class="card-inset rb gxs wrap hidden"><span class="txs">确定清理过期执行日志、设备事件、审计与会话？（不可恢复）</span><div class="row gxs">${btn('取消', 'id="btn-cleanup-cancel"', 'bxs bg')}${btn('确认清理', 'id="btn-cleanup-confirm"', 'bxs be')}</div></div>`
       : '';
 
     const tzCard = cardHtml(
@@ -276,7 +251,7 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
     );
 
     const keysHelpTip =
-      '全局密钥：允许用于 MCP、平台 API 请求及设备注册\n通用密钥（设备绑定）：仅限用于对应单台设备的探针注册与通信';
+      '全局密钥：用于 MCP、API 与设备注册\n绑定密钥：仅用于对应单台设备的探针通信';
     const keysCard = cardHtml(
       `探针 API Keys <button type="button" class="info-help-btn tip-trig" data-hover-tip="${esc(keysHelpTip)}" aria-label="API Key 说明">${icons.alertCircle()}</button>`,
       tableHtml(['名称', '作用域', '密钥前缀', '归属账号', '创建时间', '最近使用', hThTr()], keyRows, '暂无 API Key，可在右上角点击生成。', 'tbl-r'),
@@ -433,5 +408,7 @@ export async function renderSettings(ctx: RouteContext): Promise<void> {
     });
   };
 
-  await load();
+  lastSig = JSON.stringify([keys, users, sysInfo, healthOk]);
+  paint();
+  void load(true);
 }

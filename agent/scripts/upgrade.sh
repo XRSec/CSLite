@@ -2,7 +2,7 @@
 # Purpose: Upgrade an installed CSLite agent binary or POSIX lite script in place.
 # Context: Served at /u and /upgrade.sh; assembled from upgrade/01, install/02-detect, install/03-http, upgrade/02.
 # Usage: upgrade.sh [--server <url>] [--version <tag>] [--bin-url <url>] [--config <path>] [--lite] [--dry-run]
-# Requires: POSIX sh, existing CSLite config.json (or --server), and curl/wget/uclient-fetch/openssl.
+# Requires: POSIX sh, existing CSLite config.env (or --server), and curl/wget/uclient-fetch/openssl.
 
 set -eu
 
@@ -13,13 +13,17 @@ SERVER="${CSLITE_SERVER:-}"
 VERSION="${CSLITE_VERSION:-latest}"
 BIN_URL="${CSLITE_BIN_URL:-}"
 CFG_FILE="${CSLITE_CONFIG:-}"
+EXPECTED_SHA256="${CSLITE_UPGRADE_SHA256:-}"
+SHA256_MAP="${CSLITE_UPGRADE_SHA256_MAP:-}"
 FORCE_LITE=0
 [ "${CSLITE_LITE:-0}" = "1" ] && FORCE_LITE=1
+AUTO_UPGRADE=0
+[ "${CSLITE_UPGRADE_AUTO:-0}" = "1" ] && AUTO_UPGRADE=1
 DRY_RUN=0
 
 usage() {
 	cat <<EOF
-Usage: upgrade.sh [--server <url>] [--version <tag>] [--bin-url <url>] [--config <path>] [--lite] [--dry-run]
+Usage: upgrade.sh [--server <url>] [--version <tag>] [--bin-url <url>] [--config <path>] [--sha256 <hex>] [--sha256-map <k=v,...>] [--lite] [--auto] [--dry-run]
 EOF
 }
 
@@ -33,7 +37,12 @@ while [ $# -gt 0 ]; do
 		--bin-url=*) BIN_URL="${1#*=}"; shift ;;
 		--config) [ $# -ge 2 ] || { echo "Missing --config value" >&2; exit 2; }; CFG_FILE="$2"; shift 2 ;;
 		--config=*) CFG_FILE="${1#*=}"; shift ;;
+		--sha256) [ $# -ge 2 ] || { echo "Missing --sha256 value" >&2; exit 2; }; EXPECTED_SHA256="$2"; shift 2 ;;
+		--sha256=*) EXPECTED_SHA256="${1#*=}"; shift ;;
+		--sha256-map) [ $# -ge 2 ] || { echo "Missing --sha256-map value" >&2; exit 2; }; SHA256_MAP="$2"; shift 2 ;;
+		--sha256-map=*) SHA256_MAP="${1#*=}"; shift ;;
 		--lite) FORCE_LITE=1; shift ;;
+		--auto) AUTO_UPGRADE=1; shift ;;
 		--dry-run) DRY_RUN=1; shift ;;
 		-h|--help) usage; exit 0 ;;
 		--) shift ;;
@@ -666,6 +675,7 @@ find_config() {
 	for d in "${CSLITE_CONFIG_DIR:-}" "/etc/cslite-agent" "/data/cslite-agent" "/data/adb/cslite-agent" \
 		"/Library/Application Support/cslite-agent" "${HOME:-}/Library/Application Support/cslite-agent" \
 		"${HOME:-}/.config/cslite-agent"; do
+		[ -n "$d" ] && [ -f "${d%/}/config.env" ] && { printf '%s' "${d%/}/config.env"; return 0; }
 		[ -n "$d" ] && [ -f "${d%/}/config.json" ] && { printf '%s' "${d%/}/config.json"; return 0; }
 	done
 	return 1
@@ -673,7 +683,32 @@ find_config() {
 
 read_server_from_config() {
 	[ -f "$1" ] || return 0
-	sed -n 's/.*"server"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1 || true
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line="$(printf '%s' "$_line" | tr -d '\r')"
+		case "$_line" in
+			''|\#*) continue ;;
+			export\ *) _line="${_line#export }" ;;
+		esac
+		case "$_line" in
+			*=*)
+				_k="${_line%%=*}"
+				_v="${_line#*=}"
+				;;
+			*:*)
+				_k="${_line%%:*}"
+				_v="${_line#*:}"
+				;;
+			*) continue ;;
+		esac
+		_k="$(printf '%s' "$_k" | tr -d ' \t')"
+		case "$_k" in
+			CSLITE_SERVER|server)
+				_v="$(printf '%s' "$_v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
+				[ -n "$_v" ] && { printf '%s' "$_v"; return 0; }
+				;;
+		esac
+	done < "$1"
+	return 0
 }
 
 find_target_bin() {
@@ -792,7 +827,7 @@ fi
 DL_URL="$BIN_URL"
 if [ -z "$DL_URL" ]; then
 	if [ "$MODE" = "lite" ]; then
-		[ -n "$SERVER_BASE" ] || { echo "Error: --server or config.json server is required for lite upgrade." >&2; exit 1; }
+		[ -n "$SERVER_BASE" ] || { echo "Error: --server or config.env CSLITE_SERVER is required for lite upgrade." >&2; exit 1; }
 		DL_URL="${SERVER_BASE}/agent-lite.sh"
 	else
 		BIN_OS="$OS"
@@ -803,13 +838,86 @@ if [ -z "$DL_URL" ]; then
 		else
 			DL_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-agent-${BIN_OS}-${ARCH}"
 		fi
+		if [ "$BIN_OS" = "linux" ] && "$TARGET_BIN" version 2>/dev/null | grep -qi 'no-tls'; then
+			DL_URL="${DL_URL}-notls"
+		fi
 	fi
 fi
 
+lookup_sha256_from_map() {
+	_map="$1"
+	_asset="$2"
+	[ -n "$_map" ] && [ -n "$_asset" ] || return 1
+	_old_ifs="$IFS"
+	IFS=','
+	for _pair in $_map; do
+		_k="${_pair%%=*}"
+		_v="${_pair#*=}"
+		if [ "$_k" = "$_asset" ] && [ "$_v" != "$_pair" ]; then
+			IFS="$_old_ifs"
+			printf '%s' "$_v" | tr 'A-F' 'a-f'
+			return 0
+		fi
+	done
+	IFS="$_old_ifs"
+	return 1
+}
+
+compute_sha256_file() {
+	_f="$1"
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$_f" 2>/dev/null | awk '{print tolower($1); exit}'
+		return 0
+	fi
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$_f" 2>/dev/null | awk '{print tolower($1); exit}'
+		return 0
+	fi
+	if command -v openssl >/dev/null 2>&1; then
+		openssl dgst -sha256 "$_f" 2>/dev/null | awk '{print tolower($NF); exit}'
+		return 0
+	fi
+	return 1
+}
+
+if [ "$MODE" = "full" ] && [ -z "$EXPECTED_SHA256" ] && [ -n "$SHA256_MAP" ]; then
+	_asset_name="${DL_URL##*/}"
+	_asset_name="${_asset_name%%\?*}"
+	EXPECTED_SHA256="$(lookup_sha256_from_map "$SHA256_MAP" "$_asset_name" || true)"
+fi
+EXPECTED_SHA256="$(printf '%s' "$EXPECTED_SHA256" | tr 'A-F' 'a-f' | tr -d ' \t\r\n')"
+case "$EXPECTED_SHA256" in
+	[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+	*) EXPECTED_SHA256="" ;;
+esac
+
 RESTART_KIND="$(detect_restart_kind)"
 if [ "$DRY_RUN" -eq 1 ]; then
-	printf 'mode=%s\ntarget=%s\nurl=%s\nconfig=%s\nrestart=%s\n' \
-		"$MODE" "$TARGET_BIN" "$DL_URL" "${FOUND_CFG:-}" "$RESTART_KIND"
+	printf 'mode=%s\ntarget=%s\nurl=%s\nsha256=%s\nconfig=%s\nrestart=%s\n' \
+		"$MODE" "$TARGET_BIN" "$DL_URL" "$EXPECTED_SHA256" "${FOUND_CFG:-}" "$RESTART_KIND"
+	exit 0
+fi
+
+UPG_IS_ENV=0
+case "${CSLITE_UPGRADE_FILE:-}" in
+	*.env) UPG_IS_ENV=1 ;;
+esac
+
+if [ "$MODE" = "full" ] && [ "${CSLITE_MANAGED_BY_DAEMON:-0}" = "1" ] && [ "$UPG_IS_ENV" -eq 1 ] && [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" != "1" ]; then
+	mkdir -p "$(path_dir "$CSLITE_UPGRADE_FILE")"
+	AUTO_ENV="false"
+	[ "$AUTO_UPGRADE" -eq 1 ] && AUTO_ENV="true"
+	TMP_UPG="${CSLITE_UPGRADE_FILE}.tmp.$$"
+	{
+		printf 'URL=%s\n' "$DL_URL"
+		printf 'VERSION=%s\n' "$VERSION"
+		printf 'TARGET=agent\n'
+		printf 'AUTO=%s\n' "$AUTO_ENV"
+		[ -n "$EXPECTED_SHA256" ] && printf 'SHA256=%s\n' "$EXPECTED_SHA256"
+	} > "$TMP_UPG"
+	chmod 0600 "$TMP_UPG" 2>/dev/null || true
+	mv "$TMP_UPG" "$CSLITE_UPGRADE_FILE"
+	echo "Queued agent upgrade via cslite-daemon (${VERSION} -> ${DL_URL})."
 	exit 0
 fi
 
@@ -825,6 +933,13 @@ verify_upgrade_payload "$TMP_FILE" "$MODE" "$OS" || {
 	echo "Error: downloaded ${MODE} payload failed verification; aborting without modifying ${TARGET_BIN}." >&2
 	exit 1
 }
+if [ "$MODE" = "full" ] && [ -n "$EXPECTED_SHA256" ]; then
+	ACTUAL_SHA256="$(compute_sha256_file "$TMP_FILE" || true)"
+	if [ -n "$ACTUAL_SHA256" ] && [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+		echo "Error: SHA-256 mismatch (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}); aborting without modifying ${TARGET_BIN}." >&2
+		exit 1
+	fi
+fi
 chmod 0755 "$TMP_FILE"
 mv "$TMP_FILE" "$TARGET_BIN"
 if [ "$MODE" = "full" ] && [ -z "$BIN_URL" ]; then
@@ -846,8 +961,60 @@ if [ "$MODE" = "full" ] && [ -z "$BIN_URL" ]; then
 fi
 trap - EXIT INT TERM
 
+migrate_dir_to_env() {
+	_d="$1"
+	[ -d "$_d" ] || return 0
+	_jstr() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$2" 2>/dev/null | head -n 1; }
+	_jnum() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$2" 2>/dev/null | head -n 1; }
+	if [ -f "$_d/config.json" ] && [ ! -f "$_d/config.env" ]; then
+		_srv="$(_jstr server "$_d/config.json")"
+		_key="$(_jstr api_key "$_d/config.json")"
+		_nam="$(_jstr name "$_d/config.json")"
+		_dev="$(_jstr device_id "$_d/config.json")"
+		_poll="$(_jnum poll_interval "$_d/config.json")"
+		_hb="$(_jnum heartbeat_interval "$_d/config.json")"
+		_lvl="$(_jstr log_level "$_d/config.json")"
+		cat > "$_d/config.env.tmp.$$" <<EOF
+CSLITE_SERVER=${_srv}
+CSLITE_API_KEY=${_key}
+CSLITE_NAME=${_nam}
+CSLITE_DEVICE_ID=${_dev}
+CSLITE_POLL_INTERVAL=${_poll:-5}
+CSLITE_HEARTBEAT_INTERVAL=${_hb:-60}
+CSLITE_LOG_LEVEL=${_lvl:-info}
+EOF
+		chmod 0600 "$_d/config.env.tmp.$$" 2>/dev/null || true
+		mv "$_d/config.env.tmp.$$" "$_d/config.env"
+	fi
+	if [ -f "$_d/state.json" ] && [ ! -f "$_d/state.env" ]; then
+		_ag="$(_jstr agent_id "$_d/state.json")"
+		_sdev="$(_jstr device_id "$_d/state.json")"
+		_surl="$(_jstr server_url "$_d/state.json")"
+		if [ -n "$_ag" ] && [ -n "$_sdev" ]; then
+			cat > "$_d/state.env.tmp.$$" <<EOF
+CSLITE_AGENT_ID=${_ag}
+CSLITE_DEVICE_ID=${_sdev}
+CSLITE_SERVER_URL=${_surl}
+EOF
+			chmod 0600 "$_d/state.env.tmp.$$" 2>/dev/null || true
+			mv "$_d/state.env.tmp.$$" "$_d/state.env"
+		fi
+	fi
+	rm -f "$_d/config.json" "$_d/state.json" "$_d/upgrade.json" "$_d/daemon-status.json" "$_d/failed-upgrades.json"
+}
+
+CFG_DIR_MIG="$(path_dir "${FOUND_CFG:-/etc/cslite-agent/config.env}")"
+migrate_dir_to_env "$CFG_DIR_MIG"
+case "${FOUND_CFG:-}" in
+	*/config.json) FOUND_CFG="${CFG_DIR_MIG}/config.env" ;;
+esac
+if [ "$RESTART_KIND" = "openwrt" ] && [ -f /etc/init.d/cslite-agent ] && grep -q 'config\.json' /etc/init.d/cslite-agent 2>/dev/null; then
+	sed 's|config\.json|config.env|g' /etc/init.d/cslite-agent > /etc/init.d/cslite-agent.tmp.$$ && \
+		chmod 0755 /etc/init.d/cslite-agent.tmp.$$ && mv /etc/init.d/cslite-agent.tmp.$$ /etc/init.d/cslite-agent
+fi
+
 if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" != "1" ]; then
 	trap '' HUP TERM
-	restart_agent "$RESTART_KIND" "$TARGET_BIN" "${FOUND_CFG:-/etc/cslite-agent/config.json}"
+	restart_agent "$RESTART_KIND" "$TARGET_BIN" "${FOUND_CFG:-/etc/cslite-agent/config.env}"
 fi
 echo "CSLite agent upgraded successfully (${MODE} -> ${TARGET_BIN})."

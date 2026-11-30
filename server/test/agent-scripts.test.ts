@@ -195,7 +195,64 @@ describe('Agent Scripts & Rust Version Consistency', () => {
         },
       );
       expect(fs.existsSync(path.join(instDir, 'cslite-agent-lite'))).toBe(true);
-      expect(fs.existsSync(path.join(cfgDir, 'config.json'))).toBe(true);
+      expect(fs.existsSync(path.join(cfgDir, 'config.env'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrade.sh hands off full-binary upgrade to cslite-daemon via CSLITE_UPGRADE_FILE when managed by daemon', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cslite-upg-daemon-'));
+    const instDir = path.join(tmpDir, 'bin');
+    const cfgDir = path.join(tmpDir, 'cfg');
+    const upgFile = path.join(cfgDir, 'upgrade.env');
+    fs.mkdirSync(instDir, { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+    const mockAgent = path.join(instDir, 'cslite-agent');
+    fs.writeFileSync(mockAgent, '#!/bin/sh\necho "cslite-agent v1.2.3 (rust, linux/amd64, tls)"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(cfgDir, 'config.env'), 'CSLITE_SERVER=https://cs.example.com\n');
+
+    try {
+      const upgradeSh = path.join(rootDir, 'agent/scripts/upgrade.sh');
+      const { stdout } = await execFileAsync(
+        'sh',
+        [
+          upgradeSh,
+          '--version',
+          'v1.3.0',
+          '--auto',
+          '--sha256-map',
+          'cslite-agent-linux-armv7=1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd,cslite-agent-linux-amd64=23698631e598ee110ccc152e22a0f6ed144cc74c86013debe4519929c1b927d0',
+        ],
+        {
+          env: {
+            ...process.env,
+            CSLITE_INSTALL_DIR: instDir,
+            CSLITE_CONFIG_DIR: cfgDir,
+            CSLITE_MANAGED_BY_DAEMON: '1',
+            CSLITE_UPGRADE_FILE: upgFile,
+            CSLITE_UPGRADE_OS: 'linux',
+            CSLITE_UPGRADE_ARCH: 'armv7',
+          },
+          timeout: 10_000,
+        },
+      );
+      expect(stdout).toContain('Queued agent upgrade via cslite-daemon');
+      const kv = Object.fromEntries(
+        fs
+          .readFileSync(upgFile, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => {
+            const idx = line.indexOf('=');
+            return [line.slice(0, idx), line.slice(idx + 1)];
+          }),
+      );
+      expect(kv.VERSION).toBe('v1.3.0');
+      expect(kv.TARGET).toBe('agent');
+      expect(kv.AUTO).toBe('true');
+      expect(kv.SHA256).toBe('1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd');
+      expect(kv.URL).toBe('https://github.com/XRSec/Cslite/releases/download/v1.3.0/cslite-agent-linux-armv7');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -42,6 +42,10 @@ pub fn reset_stop_flag() {
     STOP_FLAG.store(false, Ordering::SeqCst);
 }
 
+pub fn request_stop() {
+    STOP_FLAG.store(true, Ordering::SeqCst);
+}
+
 pub fn now_rfc3339() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -313,13 +313,13 @@ if [ -z "${CSLITE_CONFIG_DIR:-}" ]; then
 		mkdir -p "$CFG_DIR" 2>/dev/null || true
 	fi
 fi
-CFG_FILE="${CFG_DIR}/config.json"
+CFG_FILE="${CFG_DIR}/config.env"
 
 if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" = "1" ]; then
 	if [ "$INSTALLED_MODE" = "lite" ]; then
 		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
 	else
-		write_config_json "$CFG_FILE"
+		write_config_env "$CFG_FILE"
 	fi
 	echo "Installed ${INSTALLED_MODE} agent to ${INSTALL_BIN} (config: ${CFG_FILE}); skipped service exec."
 	exit 0
@@ -332,7 +332,7 @@ save_agent_config() {
 	if [ "$IS_LITE" -eq 1 ]; then
 		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
 	else
-		write_config_json "$CFG_FILE"
+		write_config_env "$CFG_FILE"
 	fi
 }
 
@@ -358,7 +358,7 @@ case "$OS" in
 			[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
 			CSLITE_CONFIG_DIR="$CFG_DIR" "$SH_BIN" "$INSTALL_BIN" "$@"
 		else
-			write_config_json "$CFG_FILE"
+			write_config_env "$CFG_FILE"
 			if [ -x "$INIT_DST" ]; then
 				"$INIT_DST" enable >/dev/null 2>&1 || true
 				"$INIT_DST" restart || "$INIT_DST" start

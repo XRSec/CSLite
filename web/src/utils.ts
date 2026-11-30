@@ -212,14 +212,10 @@ function relTime(iso: string | null | undefined, nowMs: number, zh: boolean): st
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return zh ? '从未' : 'never';
   const d = Math.floor((nowMs - ms) / 1000);
-  if (d < 0) {
-    const a = Math.abs(d);
-    const u = a < 60 ? [a, 's', '秒'] : a < 3600 ? [Math.floor(a / 60), 'm', '分钟'] : a < 86400 ? [Math.floor(a / 3600), 'h', '小时'] : [Math.floor(a / 86400), 'd', '天'];
-    return zh ? `${u[0]}${u[2]}后` : `in ${u[0]}${u[1]}`;
-  }
-  if (d < 10) return zh ? '刚刚' : 'just now';
-  const u = d < 60 ? [d, 's', '秒'] : d < 3600 ? [Math.floor(d / 60), 'm', '分钟'] : d < 86400 ? [Math.floor(d / 3600), 'h', '小时'] : [Math.floor(d / 86400), 'd', '天'];
-  return zh ? `${u[0]}${u[2]}前` : `${u[0]}${u[1]} ago`;
+  const a = Math.abs(d);
+  if (d >= 0 && d < 10) return zh ? '刚刚' : 'just now';
+  const u = a < 60 ? [a, 's', '秒'] : a < 3600 ? [Math.floor(a / 60), 'm', '分钟'] : a < 86400 ? [Math.floor(a / 3600), 'h', '小时'] : [Math.floor(a / 86400), 'd', '天'];
+  return d < 0 ? (zh ? `${u[0]}${u[2]}后` : `in ${u[0]}${u[1]}`) : (zh ? `${u[0]}${u[2]}前` : `${u[0]}${u[1]} ago`);
 }
 
 /** Format a timestamp as relative time against nowMs. */
