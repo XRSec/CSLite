@@ -1,12 +1,7 @@
-import { api } from './api';
-import {
-  loadCachedSystemInfo,
-  loadCachedUser,
-  loadFleetSnapshot,
-  saveCachedSystemInfo,
-  saveCachedUser,
-} from './lib/fleet-cache';
-import { closeModal, runCleanups, state, syncActiveTimeZone } from './state';
+import { reactive } from 'vue';
+import { ensureAuth } from './composables/useSession';
+import { ensureSystemInfo } from './composables/useSystemInfo';
+import { closeModal, state } from './state';
 
 export interface RouteContext {
   path: string;
@@ -24,7 +19,23 @@ export interface RouteMatch {
   isPublic?: boolean;
 }
 
-export function parseHash(hashStr = window.location.hash): {
+export interface ReactiveRouteState {
+  path: string;
+  query: URLSearchParams;
+  params: Record<string, string>;
+  ready: boolean;
+  seq: number;
+}
+
+export const routeState: ReactiveRouteState = reactive({
+  path: '/',
+  query: new URLSearchParams(),
+  params: {},
+  ready: false,
+  seq: 0,
+}) as ReactiveRouteState;
+
+export function parseHash(hashStr = typeof window !== 'undefined' ? window.location.hash : '#/'): {
   path: string;
   query: URLSearchParams;
 } {
@@ -46,48 +57,31 @@ export function navigate(target: string): void {
   window.location.hash = nextHash;
 }
 
-export function startRouter(opts: {
-  root: HTMLElement;
-  resolve: (path: string) => RouteMatch;
-  onBeforeRender: (path: string) => void;
-}): void {
+function extractParams(path: string): Record<string, string> {
+  if (path.startsWith('/devices/')) return { id: decodeURIComponent(path.slice(9)) };
+  return {};
+}
+
+export function startVueRouter(): void {
   let renderSeq = 0;
-  let authChecked = false;
 
   const handle = async () => {
     const seq = ++renderSeq;
-    runCleanups();
     closeModal();
     state.mobileMenuOpen = false;
 
     const { path, query } = parseHash();
-    const match = opts.resolve(path);
+    const isPublic = path === '/login';
 
-    if (!state.user && !authChecked) {
-      authChecked = true;
-      const warmUser = loadCachedUser();
-      if (warmUser) {
-        state.user = warmUser;
-        void api
-          .getMe()
-          .then((fresh) => {
-            state.user = fresh;
-            saveCachedUser(fresh);
-          })
-          .catch(() => {});
-      } else {
-        try {
-          state.user = await api.getMe(true);
-          saveCachedUser(state.user);
-        } catch {
-          state.user = null;
-        }
-        if (seq !== renderSeq) return;
-      }
-    }
+    await ensureAuth({
+      onUserMismatch: () => {
+        void ensureSystemInfo(true);
+        void handle();
+      },
+    });
+    if (seq !== renderSeq) return;
 
-    if (!state.user && !match.isPublic) {
-      opts.onBeforeRender('/login');
+    if (!state.user && !isPublic) {
       navigate('/login');
       return;
     }
@@ -97,55 +91,15 @@ export function startRouter(opts: {
       return;
     }
 
-    if (state.user && !state.systemInfo) {
-      const warmSys = loadCachedSystemInfo();
-      if (warmSys) {
-        state.systemInfo = warmSys;
-        syncActiveTimeZone();
-        void api
-          .getSystemInfo()
-          .then((sys) => {
-            state.systemInfo = sys;
-            saveCachedSystemInfo(sys);
-            syncActiveTimeZone();
-          })
-          .catch(() => {});
-      }
+    if (state.user) {
+      void ensureSystemInfo();
     }
 
-    opts.onBeforeRender(path);
-    const hasWarmShellData = Boolean(
-      state.user && !match.isPublic && loadFleetSnapshot(state.user.id).devices.length > 0,
-    );
-    if (!hasWarmShellData) {
-      opts.root.innerHTML =
-        '<div class="ld-skel" aria-busy="true" aria-label="加载中"><div class="skel-bar" style="width:180px;height:24px"></div><div class="skel-grid"><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div></div><div class="skel-card" style="height:220px"></div></div>';
-    }
-
-    try {
-      if (state.user && !state.systemInfo) {
-        const sys = await api.getSystemInfo().catch(() => null);
-        if (seq !== renderSeq) return;
-        if (sys) {
-          state.systemInfo = sys;
-          saveCachedSystemInfo(sys);
-          syncActiveTimeZone();
-        }
-      }
-      await match.handler({
-        path,
-        query,
-        params: match.params,
-        root: opts.root,
-        isStale: () => seq !== renderSeq,
-      });
-    } catch (err) {
-      if (seq !== renderSeq) return;
-      const msg = err instanceof Error ? err.message : 'Unexpected render error';
-      opts.root.innerHTML = `<div class="emp-c"><h3>View Error</h3><p class="mut" id="route-err-msg"></p></div>`;
-      const p = opts.root.querySelector('#route-err-msg');
-      if (p) p.textContent = msg;
-    }
+    routeState.path = path;
+    routeState.query = query;
+    routeState.params = extractParams(path);
+    routeState.seq = seq;
+    routeState.ready = true;
   };
 
   window.addEventListener('hashchange', () => {

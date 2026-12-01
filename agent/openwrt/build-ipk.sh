@@ -97,11 +97,6 @@ else
 	if [ -n "$BIN_PATH" ]; then
 		[ -f "$BIN_PATH" ] || { echo "Binary not found: $BIN_PATH" >&2; exit 1; }
 		cp "$BIN_PATH" "$DATA_DIR/usr/bin/cslite-agent"
-		DAEMON_SIBLING="$(dirname "$BIN_PATH")/cslite-daemon"
-		if [ -f "$DAEMON_SIBLING" ]; then
-			cp "$DAEMON_SIBLING" "$DATA_DIR/usr/bin/cslite-daemon"
-			chmod 0755 "$DATA_DIR/usr/bin/cslite-daemon"
-		fi
 	else
 		RUST_TARGET="x86_64-unknown-linux-musl"
 		case "$PKG_ARCH" in
@@ -115,12 +110,10 @@ else
 			cd "$ROOT_DIR/agent-rs"
 			cargo build --release --target "$RUST_TARGET"
 			cp "target/$RUST_TARGET/release/cslite-agent" "$DATA_DIR/usr/bin/cslite-agent"
-			cp "target/$RUST_TARGET/release/cslite-daemon" "$DATA_DIR/usr/bin/cslite-daemon"
-			chmod 0755 "$DATA_DIR/usr/bin/cslite-daemon"
 		)
 	fi
 	chmod 0755 "$DATA_DIR/usr/bin/cslite-agent"
-	DEPENDS="+ca-bundle"
+	DEPENDS=""
 	DESC="Cslite cross-platform command execution agent (Rust static binary)"
 fi
 

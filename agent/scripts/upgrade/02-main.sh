@@ -153,23 +153,51 @@ else
 	exit 1
 fi
 
+read_api_key_from_config() {
+	[ -n "${1:-}" ] && [ -f "$1" ] || return 0
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		case "$_line" in
+			""|\#*) continue ;;
+			*=*) _k="${_line%%=*}"; _v="${_line#*=}" ;;
+			*:*) _k="${_line%%:*}"; _v="${_line#*:}" ;;
+			*) continue ;;
+		esac
+		_k="$(printf '%s' "$_k" | tr -d ' \t"')"
+		case "$_k" in
+			CSLITE_API_KEY|api_key)
+				_v="$(printf '%s' "$_v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
+				[ -n "$_v" ] && { printf '%s' "$_v"; return 0; }
+				;;
+		esac
+	done < "$1"
+	return 0
+}
+
+CFG_API_KEY="${CSLITE_API_KEY:-}"
+if [ -z "$CFG_API_KEY" ] && [ -n "${FOUND_CFG:-}" ]; then
+	CFG_API_KEY="$(read_api_key_from_config "$FOUND_CFG")"
+fi
+
 DL_URL="$BIN_URL"
 if [ -z "$DL_URL" ]; then
 	if [ "$MODE" = "lite" ]; then
 		[ -n "$SERVER_BASE" ] || { echo "Error: --server or config.env CSLITE_SERVER is required for lite upgrade." >&2; exit 1; }
 		DL_URL="${SERVER_BASE}/agent-lite.sh"
 	else
+		[ -n "$SERVER_BASE" ] && [ -n "$CFG_API_KEY" ] || {
+			echo "Error: --server/CSLITE_SERVER and CSLITE_API_KEY in config are required for server download." >&2
+			exit 1
+		}
 		BIN_OS="$OS"
 		[ "$BIN_OS" = "openwrt" ] && BIN_OS="linux"
 		[ "$BIN_OS" = "macos" ] && BIN_OS="darwin"
-		if [ "$VERSION" = "latest" ]; then
-			DL_URL="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-agent-${BIN_OS}-${ARCH}"
-		else
-			DL_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-agent-${BIN_OS}-${ARCH}"
-		fi
-		if [ "$BIN_OS" = "linux" ] && "$TARGET_BIN" version 2>/dev/null | grep -qi 'no-tls'; then
-			DL_URL="${DL_URL}-notls"
-		fi
+		AGENT_ASSET="cslite-agent-${BIN_OS}-${ARCH}"
+		case "$SERVER_BASE" in
+			https://*)
+				echo "Warning: SERVER_BASE uses https:// (${SERVER_BASE}); agent upgrades prefer http:// for devices without TLS." >&2
+				;;
+		esac
+		DL_URL="${SERVER_BASE}/api/agent/download/${VERSION}/${AGENT_ASSET}"
 	fi
 fi
 
@@ -227,26 +255,25 @@ if [ "$DRY_RUN" -eq 1 ]; then
 	exit 0
 fi
 
-UPG_IS_ENV=0
-case "${CSLITE_UPGRADE_FILE:-}" in
-	*.env) UPG_IS_ENV=1 ;;
-esac
+UPG_TARGET_FILE="${CSLITE_UPGRADE_FILE:-}"
+if [ -z "$UPG_TARGET_FILE" ] && [ -n "${FOUND_CFG:-}" ]; then
+	UPG_TARGET_FILE="$(path_dir "$FOUND_CFG")/upgrade.env"
+fi
 
-if [ "$MODE" = "full" ] && [ "${CSLITE_MANAGED_BY_DAEMON:-0}" = "1" ] && [ "$UPG_IS_ENV" -eq 1 ] && [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" != "1" ]; then
-	mkdir -p "$(path_dir "$CSLITE_UPGRADE_FILE")"
+if [ "$MODE" = "full" ] && [ -n "$UPG_TARGET_FILE" ] && [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" != "1" ]; then
+	mkdir -p "$(path_dir "$UPG_TARGET_FILE")"
 	AUTO_ENV="false"
 	[ "$AUTO_UPGRADE" -eq 1 ] && AUTO_ENV="true"
-	TMP_UPG="${CSLITE_UPGRADE_FILE}.tmp.$$"
+	TMP_UPG="${UPG_TARGET_FILE}.tmp.$$"
 	{
 		printf 'URL=%s\n' "$DL_URL"
 		printf 'VERSION=%s\n' "$VERSION"
-		printf 'TARGET=agent\n'
 		printf 'AUTO=%s\n' "$AUTO_ENV"
 		[ -n "$EXPECTED_SHA256" ] && printf 'SHA256=%s\n' "$EXPECTED_SHA256"
 	} > "$TMP_UPG"
 	chmod 0600 "$TMP_UPG" 2>/dev/null || true
-	mv "$TMP_UPG" "$CSLITE_UPGRADE_FILE"
-	echo "Queued agent upgrade via cslite-daemon (${VERSION} -> ${DL_URL})."
+	mv "$TMP_UPG" "$UPG_TARGET_FILE"
+	echo "Queued agent self-upgrade (${VERSION} -> ${DL_URL})."
 	exit 0
 fi
 
@@ -254,10 +281,10 @@ DL_TOOL="$(probe_downloader)"
 TMP_FILE="${TARGET_BIN}.new.$$"
 trap 'rm -f "$TMP_FILE" "${TMP_FILE}.raw."*' EXIT INT TERM
 echo "Upgrading CSLite agent (${MODE}: ${TARGET_BIN}) via ${DL_TOOL} from ${DL_URL}..."
-fetch_file "$DL_URL" "$TMP_FILE" "$DL_TOOL" 30 || {
+if ! fetch_file "$DL_URL" "$TMP_FILE" "$DL_TOOL" 30 "$CFG_API_KEY"; then
 	echo "Error: failed to download ${DL_URL}; aborting without modifying ${TARGET_BIN}." >&2
 	exit 1
-}
+fi
 verify_upgrade_payload "$TMP_FILE" "$MODE" "$OS" || {
 	echo "Error: downloaded ${MODE} payload failed verification; aborting without modifying ${TARGET_BIN}." >&2
 	exit 1
@@ -271,22 +298,9 @@ if [ "$MODE" = "full" ] && [ -n "$EXPECTED_SHA256" ]; then
 fi
 chmod 0755 "$TMP_FILE"
 mv "$TMP_FILE" "$TARGET_BIN"
-if [ "$MODE" = "full" ] && [ -z "$BIN_URL" ]; then
-	DAEMON_BIN="$(find_target_bin cslite-daemon || true)"
-	if [ -n "$DAEMON_BIN" ]; then
-		if [ "$VERSION" = "latest" ]; then
-			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-daemon-${BIN_OS}-${ARCH}"
-		else
-			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-daemon-${BIN_OS}-${ARCH}"
-		fi
-		TMP_DAEMON="${DAEMON_BIN}.new.$$"
-		if fetch_file "$DAEMON_URL" "$TMP_DAEMON" "$DL_TOOL" 30 2>/dev/null && verify_upgrade_payload "$TMP_DAEMON" "full" "$OS"; then
-			chmod 0755 "$TMP_DAEMON"
-			mv "$TMP_DAEMON" "$DAEMON_BIN"
-		else
-			rm -f "$TMP_DAEMON"
-		fi
-	fi
+if [ "$MODE" = "full" ]; then
+	TARGET_DIR="$(path_dir "$TARGET_BIN")"
+	ln -sf "$(basename "$TARGET_BIN")" "${TARGET_DIR}/cslite-daemon" 2>/dev/null || true
 fi
 trap - EXIT INT TERM
 

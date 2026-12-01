@@ -6,7 +6,8 @@
   },
   "include": [
     "shared/**/*.ts",
-    "web/**/*.ts"
+    "web/**/*.ts",
+    "web/**/*.vue"
   ],
   "exclude": [
     "node_modules",

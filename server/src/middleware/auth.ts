@@ -3,6 +3,7 @@ import { ErrorCode, UserRole } from '../../../shared/types';
 import type { AppConfig } from '../config';
 import type { SqlDriver } from '../db/driver';
 import { sha256Hex } from '../lib/crypto';
+import type { ReleaseObjectStore } from '../lib/release-storage';
 import { fail } from '../lib/response';
 
 export interface AuthUser {
@@ -23,6 +24,7 @@ export interface AppEnv {
     user: AuthUser;
     authMethod: AuthMethod;
     sessionTokenHash?: string;
+    releaseStore?: ReleaseObjectStore;
   };
 }
 

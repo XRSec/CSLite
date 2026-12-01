@@ -109,7 +109,7 @@ export async function getDeviceAuthCode(
     max_uses: Number(row.max_uses),
     remaining_uses: Number(row.remaining_uses),
     expires_at: row.expires_at,
-    curl_command: `curl -fsSL ${origin}/i | sh`,
+    curl_command: `curl ${origin.replace(/^https?:\/\//i, '')}/i | sh`,
   };
 }
 
@@ -176,7 +176,7 @@ export async function enableDeviceAuthCode(
     max_uses: AUTH_CODE_MAX_USES,
     remaining_uses: AUTH_CODE_MAX_USES,
     expires_at: expiresAt,
-    curl_command: `curl -fsSL ${opts.origin}/i | sh`,
+    curl_command: `curl ${opts.origin.replace(/^https?:\/\//i, '')}/i | sh`,
   };
 }
 

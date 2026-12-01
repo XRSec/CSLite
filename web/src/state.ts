@@ -1,3 +1,4 @@
+import { reactive } from 'vue';
 import type { DeviceDTO, DeviceMetrics, GroupDTO, SystemInfoDTO, UserDTO } from '../../shared/types';
 import { clampPercent, esc, getMemoryPercent, isValidTimeZone, setActiveTimeZone } from './utils';
 
@@ -65,12 +66,8 @@ function store(fn: (s: Storage) => string | null | void, ses = false): string | 
 }
 
 const readStorage = (key: string): string | null => store((s) => s.getItem(key));
-const writeStorage = (key: string, val: string): void => {
-  store((s) => s.setItem(key, val));
-};
-const removeStorage = (key: string): void => {
-  store((s) => s.removeItem(key));
-};
+const writeStorage = (key: string, val: string): void => { store((s) => s.setItem(key, val)); };
+const removeStorage = (key: string): void => { store((s) => s.removeItem(key)); };
 
 /** Load cached deploy API key from localStorage, scoped by userId when available. */
 export function loadCachedDeployKey(userId?: number): { id: string; key: string } | null {
@@ -79,7 +76,7 @@ export function loadCachedDeployKey(userId?: number): { id: string; key: string 
   try {
     const p = JSON.parse(raw) as Partial<CachedDeployKey> | null;
     if (!p || typeof p.id !== 'string' || !p.id.trim() || typeof p.key !== 'string' || !p.key.trim()) return null;
-    if (userId !== undefined && p.userId !== undefined && p.userId !== userId) return null;
+    if (userId !== undefined && p.userId !== userId) return null;
     return { id: p.id, key: p.key };
   } catch {
     return null;
@@ -88,7 +85,7 @@ export function loadCachedDeployKey(userId?: number): { id: string; key: string 
 
 /** Persist reusable deploy API key in localStorage for future host bindings. */
 export function saveCachedDeployKey(id: string, key: string, userId?: number): void {
-  if (!id.trim() || !key.trim()) return;
+  if (!id.trim() || !key.trim() || userId === undefined) return;
   writeStorage(DEPLOY_KEY_STORE, JSON.stringify({ id, key, userId }));
 }
 
@@ -98,9 +95,8 @@ export function clearCachedDeployKey(): void {
 }
 
 const readSession = (key: string): string | null => store((s) => s.getItem(key), true);
-const writeSession = (key: string, val: string): void => {
-  store((s) => s.setItem(key, val), true);
-};
+const writeSession = (key: string, val: string): void => { store((s) => s.setItem(key, val), true); };
+const removeSession = (key: string): void => { store((s) => s.removeItem(key), true); };
 
 function parseThemeMode(raw: string | null): ThemeMode {
   if (raw === 'light' || raw === 'system' || raw === 'dark') return raw;
@@ -126,8 +122,14 @@ export function themeLabel(mode: ThemeMode): string {
   return '深色';
 }
 
+function tabStorageKey(): string | null {
+  return state.user ? `${TABS_KEY}_${state.user.id}` : null;
+}
+
 export function loadHostTabs(): HostTab[] {
-  const raw = readSession(TABS_KEY);
+  const key = tabStorageKey();
+  if (!key) return [];
+  const raw = readSession(key);
   if (!raw) return [];
   try {
     const arr = JSON.parse(raw);
@@ -152,7 +154,7 @@ export function loadTimezonePref(): string {
 
 const initialTheme = parseThemeMode(readStorage(THEME_KEY));
 
-export const state: AppState = {
+export const state: AppState = reactive({
   user: null,
   theme: initialTheme,
   resolvedTheme: resolveTheme(initialTheme),
@@ -162,8 +164,10 @@ export const state: AppState = {
   systemInfo: null,
   timezonePref: loadTimezonePref(),
   mintedKeys: {},
-  hostTabs: loadHostTabs(),
-};
+  hostTabs: [],
+}) as AppState;
+
+state.hostTabs = loadHostTabs();
 
 export function resolveDisplayTimeZone(): string | null {
   const p = state.timezonePref;
@@ -195,14 +199,11 @@ export function onHostTabsChange(fn: () => void): () => void {
   return () => hostTabListeners.delete(fn);
 }
 
-function emitHostTabs(): void {
-  writeSession(TABS_KEY, JSON.stringify(state.hostTabs));
+function emitHostTabs(persist = true): void {
+  const key = tabStorageKey();
+  if (persist && key) writeSession(key, JSON.stringify(state.hostTabs));
   for (const fn of Array.from(hostTabListeners)) {
-    try {
-      fn();
-    } catch {
-      /* ignore */
-    }
+    try { fn(); } catch { /* ignore */ }
   }
 }
 
@@ -247,7 +248,16 @@ export function syncHostTabs(devices: DeviceDTO[]): void {
 
 export function clearHostTabs(): void {
   state.hostTabs = [];
-  emitHostTabs();
+  const key = tabStorageKey();
+  if (key) removeSession(key);
+  removeSession(TABS_KEY);
+  emitHostTabs(false);
+}
+
+export function reloadHostTabsForUser(): HostTab[] {
+  state.hostTabs = loadHostTabs();
+  emitHostTabs(false);
+  return state.hostTabs;
 }
 
 export function applyTheme(theme: ThemeMode): void {
@@ -281,11 +291,13 @@ export function initThemeWatcher(onChange?: () => void): void {
   if (typeof mq.addEventListener === 'function') mq.addEventListener('change', handler);
 }
 
-// ============================================================================
 // Rolling 40-Sample Telemetry Ring Buffer
-// ============================================================================
 
 const telemetryRing = new Map<string, TelemetrySample[]>();
+
+export function clearTelemetryRing(): void {
+  telemetryRing.clear();
+}
 
 function toSample(m: DeviceMetrics, ts = Date.now(), seeded = false): TelemetrySample {
   return {
@@ -345,9 +357,7 @@ export function getTelemetrySeries(deviceId: string, current?: DeviceMetrics | n
   return [...padded, ...list];
 }
 
-// ============================================================================
 // Lifecycle Cleanup Registry (prevents leaked polling intervals on route leave)
-// ============================================================================
 
 const cleanups = new Set<() => void>();
 
@@ -379,9 +389,7 @@ export function setManagedInterval(fn: () => void, ms: number): () => void {
   return registerCleanup(() => clearInterval(id));
 }
 
-// ============================================================================
 // Toast Notifications (XSS-safe escaped rendering)
-// ============================================================================
 
 const toastTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 
@@ -423,9 +431,7 @@ export function toast(message: string, kind: ToastKind = 'info', dedupeKey?: str
   toastTimers.set(el, setTimeout(dismiss, kind === 'err' ? 5000 : 3200));
 }
 
-// ============================================================================
 // Modal Manager
-// ============================================================================
 
 let activeModalClose: (() => void) | null = null;
 
@@ -459,8 +465,7 @@ export function openModal(opts: ModalOptions): void {
     'a[href],button:not([disabled]),input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
   const onKey = (ev: KeyboardEvent) => {
     if (ev.isComposing || ev.keyCode === 229) return;
-    const cselPop = document.getElementById('csel-pop');
-    const cselOpen = Boolean(cselPop && !cselPop.classList.contains('hidden'));
+    const cselOpen = Boolean(document.querySelector('.csel-pop:not(.hidden)'));
     if (ev.key === 'Escape' && !cselOpen) {
       closeModal();
       return;
@@ -519,9 +524,7 @@ export function openModal(opts: ModalOptions): void {
   }
 }
 
-// ============================================================================
 // Clipboard Helper
-// ============================================================================
 
 export async function copyText(text: string, label = '已复制到剪贴板', dedupeKey?: string): Promise<void> {
   try {

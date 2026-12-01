@@ -13,6 +13,7 @@ const HEALTH_CACHE_KEY = 'cslite_health_cache_v1';
 const VIEW_CACHE_KEY = 'cslite_views_v1';
 const USER_CACHE_KEY = 'cslite_user_v1';
 const SYS_CACHE_KEY = 'cslite_sys_v1';
+const USER_PREFS_KEY = 'cslite_user_' + 'prefs_v1';
 const FULL_SYNC_MAX_AGE_MS = 6 * 3600_000;
 const HEALTH_CACHE_MAX_AGE_MS = 30 * 60_000;
 const VIEW_CACHE_MAX_AGE_MS = 10 * 60_000;
@@ -70,10 +71,16 @@ interface TimedBag {
   entries: Record<string, { at: number; data: unknown }>;
 }
 
+interface CachedSysInfo {
+  userId?: number;
+  data: SystemInfoDTO;
+}
+
 let memFleet: FleetSnapshot | null = null;
 let memUser: UserDTO | null = null;
-let memSys: SystemInfoDTO | null = null;
+let memSys: CachedSysInfo | null = null;
 const memBags: Record<string, TimedBag> = {};
+const memUserPrefs: Record<string, Record<string, string>> = {};
 
 function safeStorageGet(key: string): string | null {
   try {
@@ -137,23 +144,50 @@ export function saveCachedUser(user: UserDTO | null): void {
   else safeStorageSet(USER_CACHE_KEY, JSON.stringify(user));
 }
 
-export function loadCachedSystemInfo(): SystemInfoDTO | null {
-  if (memSys) return memSys;
-  const parsed = safeReadJson<SystemInfoDTO>(SYS_CACHE_KEY);
-  if (parsed && typeof parsed === 'object') {
-    memSys = parsed;
-    return memSys;
+export function loadCachedSystemInfo(userId?: number): SystemInfoDTO | null {
+  const uid = arguments.length >= 1 ? userId : state.user?.id;
+  if (uid === undefined) return null;
+  if (memSys && matchesUser(memSys.userId, uid)) return memSys.data;
+  const parsed = safeReadJson<Partial<CachedSysInfo>>(SYS_CACHE_KEY);
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    parsed.data &&
+    typeof parsed.data === 'object' &&
+    matchesUser(parsed.userId, uid)
+  ) {
+    memSys = { userId: parsed.userId, data: parsed.data };
+    return memSys.data;
   }
   return null;
 }
 
-export function saveCachedSystemInfo(info: SystemInfoDTO | null): void {
-  memSys = info;
-  if (!info) safeStorageRemove(SYS_CACHE_KEY);
-  else safeStorageSet(SYS_CACHE_KEY, JSON.stringify(info));
+export function saveCachedSystemInfo(info: SystemInfoDTO | null, userId?: number): void {
+  if (!info) {
+    memSys = null;
+    safeStorageRemove(SYS_CACHE_KEY);
+    return;
+  }
+  const hasExplicitUid = arguments.length >= 2;
+  const uid = hasExplicitUid ? userId : state.user?.id;
+  if (uid === undefined) return;
+  const entry: CachedSysInfo = { userId: uid, data: info };
+  memSys = entry;
+  safeStorageSet(SYS_CACHE_KEY, JSON.stringify(entry));
 }
 
 export function loadFleetSnapshot(userId?: number): FleetSnapshot & { canIncremental: boolean } {
+  if (userId === undefined) {
+    return {
+      userId: undefined,
+      devices: [],
+      groups: [],
+      total: 0,
+      syncCursor: '',
+      fullSyncAt: 0,
+      canIncremental: false,
+    };
+  }
   let snap = memFleet && matchesUser(memFleet.userId, userId) ? memFleet : null;
   if (!snap) {
     const parsed = safeReadJson<Partial<FleetSnapshot>>(FLEET_CACHE_KEY);
@@ -187,8 +221,10 @@ export function loadFleetSnapshot(userId?: number): FleetSnapshot & { canIncreme
     };
   }
 
-  state.devicesCache = snap.devices;
-  state.groupsCache = snap.groups;
+  if (userId === state.user?.id) {
+    state.devicesCache = snap.devices;
+    state.groupsCache = snap.groups;
+  }
   const freshFull = snap.fullSyncAt > 0 && Date.now() - snap.fullSyncAt < FULL_SYNC_MAX_AGE_MS;
   const canIncremental = Boolean(snap.syncCursor && freshFull && snap.devices.length > 0);
   return { ...snap, canIncremental };
@@ -268,10 +304,12 @@ export function mergeFleetSnapshot(
     fullSyncAt: fullSyncAt || Date.now(),
   };
 
-  memFleet = nextSnap;
-  state.devicesCache = mergedDevices;
-  state.groupsCache = nextGroups;
-  safeStorageSet(FLEET_CACHE_KEY, JSON.stringify(nextSnap));
+  if (userId !== undefined) {
+    memFleet = nextSnap;
+    state.devicesCache = mergedDevices;
+    state.groupsCache = nextGroups;
+    safeStorageSet(FLEET_CACHE_KEY, JSON.stringify(nextSnap));
+  }
 
   return {
     devices: mergedDevices,
@@ -285,6 +323,7 @@ export function mergeFleetSnapshot(
 }
 
 function readBagEntry<T>(storageKey: string, userId: number | undefined, key: string, maxAgeMs: number): T | null {
+  if (userId === undefined) return null;
   let bag = memBags[storageKey];
   if (!bag || !matchesUser(bag.userId, userId)) {
     const parsed = safeReadJson<Partial<TimedBag>>(storageKey);
@@ -301,6 +340,7 @@ function readBagEntry<T>(storageKey: string, userId: number | undefined, key: st
 }
 
 function writeBagEntry(storageKey: string, userId: number | undefined, key: string, data: unknown, maxEntries = 8): void {
+  if (userId === undefined) return;
   const existing = memBags[storageKey];
   const bag: TimedBag = existing && matchesUser(existing.userId, userId) ? existing : { userId, entries: {} };
   bag.entries[key] = { at: Date.now(), data };
@@ -331,6 +371,63 @@ export function loadViewCache<T>(userId: number | undefined, key: string): T | n
 
 export function saveViewCache(userId: number | undefined, key: string, data: unknown): void {
   writeBagEntry(VIEW_CACHE_KEY, userId, key, data, 10);
+}
+
+function readUserPrefsMap(): Record<string, Record<string, string>> {
+  if (typeof localStorage !== 'undefined') {
+    const parsed = safeReadJson<Record<string, unknown>>(USER_PREFS_KEY);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, Record<string, string>> = {};
+    for (const [uid, bucket] of Object.entries(parsed)) {
+      if (bucket && typeof bucket === 'object' && !Array.isArray(bucket)) {
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(bucket as Record<string, unknown>)) {
+          if (typeof v === 'string') clean[k] = v;
+        }
+        out[uid] = clean;
+      }
+    }
+    return out;
+  }
+  return memUserPrefs;
+}
+
+export function loadUserPref(userId: number | undefined, key: string): string | null {
+  if (userId === undefined || !key) return null;
+  const bucket = readUserPrefsMap()[String(userId)];
+  if (!bucket) return null;
+  const val = bucket[key];
+  return typeof val === 'string' ? val : null;
+}
+
+export function saveUserPref(userId: number | undefined, key: string, value: string): void {
+  if (userId === undefined || !key) return;
+  const uidKey = String(userId);
+  if (typeof localStorage !== 'undefined') {
+    const map = readUserPrefsMap();
+    map[uidKey] = { ...(map[uidKey] ?? {}), [key]: String(value) };
+    safeStorageSet(USER_PREFS_KEY, JSON.stringify(map));
+  } else {
+    memUserPrefs[uidKey] = { ...(memUserPrefs[uidKey] ?? {}), [key]: String(value) };
+  }
+}
+
+export function clearUserPrefs(userId?: number): void {
+  if (userId === undefined) {
+    for (const k of Object.keys(memUserPrefs)) delete memUserPrefs[k];
+    safeStorageRemove(USER_PREFS_KEY);
+    return;
+  }
+  const uidKey = String(userId);
+  delete memUserPrefs[uidKey];
+  if (typeof localStorage !== 'undefined') {
+    const map = readUserPrefsMap();
+    if (uidKey in map) {
+      delete map[uidKey];
+      if (Object.keys(map).length === 0) safeStorageRemove(USER_PREFS_KEY);
+      else safeStorageSet(USER_PREFS_KEY, JSON.stringify(map));
+    }
+  }
 }
 
 export function clearFleetCache(): void {

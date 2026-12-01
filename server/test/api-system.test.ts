@@ -57,17 +57,17 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
     expect(createRes.res.status).toBe(201);
     expect(createRes.body.data.api_key).toMatch(/^ak_dev_[0-9a-f]{40}$/);
     expect(createRes.body.data.install_command).toBe(
-      `curl -fsSL https://ctrl.example.com/i | sh -s -- ${createRes.body.data.api_key} ${createRes.body.data.id}`,
+      `curl ctrl.example.com/i | sh -s -- ${createRes.body.data.api_key} ${createRes.body.data.id}`,
     );
     expect(createRes.body.data.install_commands.windows).toBe(
-      `$k="${createRes.body.data.api_key}";$d="${createRes.body.data.id}";irm https://ctrl.example.com/i.ps1|iex`,
+      `$k="${createRes.body.data.api_key}";$d="${createRes.body.data.id}";irm ctrl.example.com/i.ps1|iex`,
     );
     expect(createRes.body.data.install_commands.android).toBe(
-      `curl -fsSL https://ctrl.example.com/ia | sh -s -- ${createRes.body.data.api_key} ${createRes.body.data.id}`,
+      `curl ctrl.example.com/ia | sh -s -- ${createRes.body.data.api_key} ${createRes.body.data.id}`,
     );
     expect(createRes.body.data.install_command).not.toContain('tencentscf.com');
     for (const cmd of Object.values(createRes.body.data.install_commands)) {
-      expect(cmd).toContain('https://ctrl.example.com');
+      expect(cmd).toContain('ctrl.example.com');
       expect(cmd).not.toContain('tencentscf.com');
     }
 
@@ -78,7 +78,7 @@ describe("Cslite API — System Settings, Timezone, Retention & DB", () => {
       expect(sRes.status).toBe(200);
       expect(sRes.headers.get('cache-control')).toBe('no-store');
       const txt = await sRes.text();
-      expect(txt).toContain('https://ctrl.example.com');
+      expect(txt).toContain('http://ctrl.example.com');
       expect(txt).not.toContain('__CSLITE_DEFAULT_SERVER__');
       expect(txt).not.toContain('tencentscf.com');
     }

@@ -1,9 +1,28 @@
 name = "cslite"
 main = "src/entry-worker.ts"
 compatibility_date = "2026-01-01"
+routes = [
+  { pattern = "cs-origin.xrsec.fun", custom_domain = true },
+  { pattern = "cs.xrsec.fun/*", zone_name = "xrsec.fun" }
+]
+
+[vars]
+PUBLIC_BASE_URL = "https://cs.xrsec.fun"
+CSLITE_FORCE_WEB_HTTPS = "true"
+CSLITE_COOKIE_SECURE = "true"
+CSLITE_HEARTBEAT_INTERVAL = "300"
+CSLITE_POLL_INTERVAL = "60"
+TZ = "Asia/Shanghai"
+
+[triggers]
+crons = ["0 */6 * * *"]
 
 [[d1_databases]]
 binding = "DB"
 database_name = "cslite-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "2132c0ba-885c-44c0-a700-55795f4d03c4"
 migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "RELEASES_BUCKET"
+bucket_name = "cslite-releases"

@@ -21,6 +21,16 @@ import {
 import { recordDeviceUpgradeStatus } from '../lib/auto-upgrade';
 import { maybeRunScheduledCleanup } from '../lib/cleanup';
 import { generateId } from '../lib/crypto';
+import { DownloadLimiter } from '../lib/download-limiter';
+import { resolveActiveReleaseStore } from '../lib/oss-providers';
+import {
+  fetchOrFillReleaseAsset,
+  isAllowedReleaseAsset,
+  normalizeReleaseVersion,
+  pruneOldReleaseVersions,
+  ReleaseAssetError,
+  syncReleaseAssetsToStore,
+} from '../lib/release-download';
 import {
   reapTimedOutExecutions,
   reconcileExecutionAndCommand,
@@ -52,6 +62,7 @@ interface QueuedTaskRow {
 }
 
 const LAST_SEEN_THROTTLE_MS = 30_000;
+const downloadLimiter = new DownloadLimiter();
 
 function extractApiKey(c: Context, bodyKey?: unknown): string {
   const headerKey = c.req.header('x-api-key')?.trim();
@@ -640,6 +651,143 @@ export function createAgentRoutes(): Hono<AppEnv> {
       status: 'recorded' as const,
       skipped: recorded.skipped,
     });
+  });
+
+  router.get('/releases/sync', async (c) => {
+    const config = c.get('config');
+    const driver = c.get('driver');
+    const nowIso = new Date().toISOString();
+
+    const rawApiKey = extractApiKey(c);
+    const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
+    if (!keyAuth) {
+      return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
+    }
+    if (keyAuth.boundDeviceId || keyAuth.user.role !== UserRole.ADMIN) {
+      return fail(c, ErrorCode.FORBIDDEN, 'Admin API key required', 403);
+    }
+
+    const rt = await resolveRuntimeConfig(driver, config);
+    const releaseStore = resolveActiveReleaseStore(rt.releaseStorage, c.get('releaseStore'));
+    if (!releaseStore) {
+      return fail(
+        c,
+        ErrorCode.VALIDATION_ERROR,
+        'Release storage backend is not configured or incomplete',
+        400,
+      );
+    }
+
+    const rawVersion = c.req.query('version');
+    try {
+      const summary = await syncReleaseAssetsToStore({
+        config,
+        releaseStore,
+        rawVersion,
+        maxVersions: rt.releaseStorage.max_versions,
+      });
+      return ok(c, summary);
+    } catch (err) {
+      if (err instanceof ReleaseAssetError) {
+        return fail(
+          c,
+          err.httpStatus === 404 ? ErrorCode.NOT_FOUND : ErrorCode.INTERNAL_ERROR,
+          err.message,
+          err.httpStatus,
+        );
+      }
+      return fail(c, ErrorCode.INTERNAL_ERROR, 'Failed to sync release assets', 502);
+    }
+  });
+
+  router.get('/download/:version/:asset', async (c) => {
+    const config = c.get('config');
+    const driver = c.get('driver');
+    const nowIso = new Date().toISOString();
+
+    const rawApiKey = extractApiKey(c);
+    const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
+    if (!keyAuth) {
+      return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
+    }
+
+    const version = normalizeReleaseVersion(c.req.param('version') || '', config.agentVersion);
+    const asset = (c.req.param('asset') || '').trim();
+    if (!version || !isAllowedReleaseAsset(asset)) {
+      return fail(c, ErrorCode.VALIDATION_ERROR, 'Invalid release version or asset name', 400);
+    }
+
+    const rt = await resolveRuntimeConfig(driver, config);
+    const limitRes = downloadLimiter.checkAndConsume(keyAuth.apiKeyId, {
+      perKeyHourly: rt.releaseStorage.rate_limit_key_hourly,
+      globalDaily: rt.releaseStorage.rate_limit_global_daily,
+    });
+    if (!limitRes.allowed) {
+      c.header('Retry-After', String(limitRes.retryAfterSeconds));
+      return fail(
+        c,
+        ErrorCode.FORBIDDEN,
+        limitRes.reason === 'global_daily_limit'
+          ? 'Global daily release download limit reached'
+          : 'API key hourly release download limit reached',
+        429,
+      );
+    }
+
+    try {
+      const reqSchemeQuery = c.req.query('scheme')?.trim().toLowerCase();
+      const xfp = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+      let preferredScheme: 'http' | 'https' = 'https';
+      if (reqSchemeQuery === 'http' || reqSchemeQuery === 'https') {
+        preferredScheme = reqSchemeQuery;
+      } else if (xfp === 'http' || xfp === 'https') {
+        preferredScheme = xfp;
+      } else if (c.req.url.startsWith('http://')) {
+        preferredScheme = 'http';
+      }
+
+      const activeStore = resolveActiveReleaseStore(rt.releaseStorage, c.get('releaseStore'));
+      const result = await fetchOrFillReleaseAsset({
+        config,
+        releaseStore: activeStore,
+        version,
+        asset,
+        directRedirect: rt.releaseStorage.direct_redirect,
+        preferredScheme,
+      });
+      if (result.cacheStatus === 'MISS' && rt.releaseStorage.max_versions > 0) {
+        await pruneOldReleaseVersions(activeStore, rt.releaseStorage.max_versions).catch(() => {});
+      }
+
+      const headers: Record<string, string> = {
+        'Cache-Control': 'no-store',
+        'X-Cache': result.cacheStatus,
+        'X-Download-Remaining-Key': String(limitRes.remainingKeyHourly),
+        'X-Download-Remaining-Daily': String(limitRes.remainingGlobalDaily),
+      };
+      if (result.sha256) headers['X-Sha256'] = result.sha256;
+
+      if (result.redirectUrl) {
+        headers.Location = result.redirectUrl;
+        return new Response(null, { status: 302, headers });
+      }
+
+      headers['Content-Type'] = result.contentType;
+      headers['Content-Disposition'] = `attachment; filename="${asset}"`;
+      if (result.size !== undefined) headers['Content-Length'] = String(result.size);
+
+      return new Response(result.body as BodyInit, { status: 200, headers });
+    } catch (err) {
+      if (err instanceof ReleaseAssetError) {
+        return fail(
+          c,
+          err.httpStatus === 404 ? ErrorCode.NOT_FOUND : ErrorCode.INTERNAL_ERROR,
+          err.message,
+          err.httpStatus,
+        );
+      }
+      return fail(c, ErrorCode.INTERNAL_ERROR, 'Failed to fetch release asset', 502);
+    }
   });
 
   return router;

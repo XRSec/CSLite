@@ -210,7 +210,10 @@ describe('Agent Scripts & Rust Version Consistency', () => {
     fs.mkdirSync(cfgDir, { recursive: true });
     const mockAgent = path.join(instDir, 'cslite-agent');
     fs.writeFileSync(mockAgent, '#!/bin/sh\necho "cslite-agent v1.2.3 (rust, linux/amd64, tls)"\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(cfgDir, 'config.env'), 'CSLITE_SERVER=https://cs.example.com\n');
+    fs.writeFileSync(
+      path.join(cfgDir, 'config.env'),
+      'CSLITE_SERVER=http://cs.example.com\nCSLITE_API_KEY=ak_test_123\n',
+    );
 
     try {
       const upgradeSh = path.join(rootDir, 'agent/scripts/upgrade.sh');
@@ -222,7 +225,7 @@ describe('Agent Scripts & Rust Version Consistency', () => {
           'v1.3.0',
           '--auto',
           '--sha256-map',
-          'cslite-agent-linux-armv7=1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd,cslite-agent-linux-amd64=23698631e598ee110ccc152e22a0f6ed144cc74c86013debe4519929c1b927d0',
+          'cslite-agent-linux-armv7=1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd,cslite-agent-linux-armv7-notls=f73cc1400c0bd1059e55cfd73af23369b4ef74a77181a51e29f3a82a2ced9dc4',
         ],
         {
           env: {
@@ -237,7 +240,7 @@ describe('Agent Scripts & Rust Version Consistency', () => {
           timeout: 10_000,
         },
       );
-      expect(stdout).toContain('Queued agent upgrade via cslite-daemon');
+      expect(stdout).toContain('Queued agent self-upgrade');
       const kv = Object.fromEntries(
         fs
           .readFileSync(upgFile, 'utf8')
@@ -249,10 +252,9 @@ describe('Agent Scripts & Rust Version Consistency', () => {
           }),
       );
       expect(kv.VERSION).toBe('v1.3.0');
-      expect(kv.TARGET).toBe('agent');
       expect(kv.AUTO).toBe('true');
       expect(kv.SHA256).toBe('1fc865dac37c99efa7054a7ec089a38c394bf85beee2e96873ca8faf84967cdd');
-      expect(kv.URL).toBe('https://github.com/XRSec/Cslite/releases/download/v1.3.0/cslite-agent-linux-armv7');
+      expect(kv.URL).toBe('http://cs.example.com/api/agent/download/v1.3.0/cslite-agent-linux-armv7');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

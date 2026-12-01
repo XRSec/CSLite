@@ -1,13 +1,20 @@
-import type { D1Database, ExecutionContext, ScheduledController } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  ExecutionContext,
+  R2Bucket,
+  ScheduledController,
+} from '@cloudflare/workers-types';
 import { buildConfig, createApp } from './app';
 import { createD1Driver } from './db/d1';
 import type { SqlDriver } from './db/driver';
 import { ensureMigrated } from './db/migrate';
 import { createTursoDriver } from './db/turso';
 import { maybeRunScheduledCleanup } from './lib/cleanup';
+import { createR2ReleaseStore } from './lib/release-storage';
 
 export interface WorkerEnv {
   DB?: D1Database;
+  RELEASES_BUCKET?: R2Bucket;
   TURSO_DATABASE_URL?: string;
   TURSO_AUTH_TOKEN?: string;
   CSLITE_VERSION?: string;
@@ -92,7 +99,8 @@ export default {
     }
 
     const config = buildConfig(toStringEnv(env), 'cloudflare-worker');
-    const app = createApp(driver, config);
+    const releaseStore = env.RELEASES_BUCKET ? createR2ReleaseStore(env.RELEASES_BUCKET) : undefined;
+    const app = createApp(driver, config, { releaseStore });
     return app.fetch(request);
   },
 

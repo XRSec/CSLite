@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { commandSourceBadge, commandSourceMeta, healthTimelineHtml, osBadge, statusBadge, uptimeDotsHtml } from '../src/components/badges';
 import { networkBarChartHtml, singleBarChartHtml } from '../src/components/charts';
@@ -17,7 +18,7 @@ import {
   saveCachedHealthHistory,
   saveViewCache,
 } from '../src/lib/fleet-cache';
-import { derivePollHealth, derivePollHealthSlots } from '../src/views/devices';
+import { derivePollHealth, derivePollHealthSlots } from '../src/lib/poll-health';
 import {
   applyTheme,
   clearCachedDeployKey,
@@ -190,6 +191,8 @@ describe('web/src/utils', () => {
 
   it('buildInstallCommands generates compact 3-family script commands, no-curl fallbacks, and substitutes API keys cleanly', () => {
     const origin = 'https://ctrl.example.com';
+    const agentOrigin = 'http://ctrl.example.com';
+    const hostOrigin = 'ctrl.example.com';
     const base = buildInstallCommands({
       deviceId: 'dev_123',
       name: "edge 'router' \"01\"",
@@ -197,9 +200,9 @@ describe('web/src/utils', () => {
     });
 
     expect(Object.keys(base).sort()).toEqual(['android', 'unix', 'windows']);
-    expect(base.unix).toBe(`curl -fsSL ${origin}/i | sh -s -- YOUR_API_KEY dev_123`);
-    expect(base.windows).toBe(`$k="YOUR_API_KEY";$d="dev_123";irm ${origin}/i.ps1|iex`);
-    expect(base.android).toBe(`curl -fsSL ${origin}/ia | sh -s -- YOUR_API_KEY dev_123`);
+    expect(base.unix).toBe(`curl ${hostOrigin}/i | sh -s -- YOUR_API_KEY dev_123`);
+    expect(base.windows).toBe(`$k="YOUR_API_KEY";$d="dev_123";irm ${hostOrigin}/i.ps1|iex`);
+    expect(base.android).toBe(`curl ${hostOrigin}/ia | sh -s -- YOUR_API_KEY dev_123`);
     for (const cmd of Object.values(base)) {
       expect(cmd).not.toContain('(');
       expect(cmd).not.toContain(')');
@@ -211,9 +214,9 @@ describe('web/src/utils', () => {
       origin,
       apiKey: 'ak_live_$99abc',
     });
-    expect(keyed.unix).toBe(`curl -fsSL ${origin}/i | sh -s -- ak_live_$99abc dev_123`);
-    expect(keyed.windows).toBe(`$k="ak_live_$99abc";$d="dev_123";irm ${origin}/i.ps1|iex`);
-    expect(keyed.android).toBe(`curl -fsSL ${origin}/ia | sh -s -- ak_live_$99abc dev_123`);
+    expect(keyed.unix).toBe(`curl ${hostOrigin}/i | sh -s -- ak_live_$99abc dev_123`);
+    expect(keyed.windows).toBe(`$k="ak_live_$99abc";$d="dev_123";irm ${hostOrigin}/i.ps1|iex`);
+    expect(keyed.android).toBe(`curl ${hostOrigin}/ia | sh -s -- ak_live_$99abc dev_123`);
 
     const fromServer = buildInstallCommands({
       deviceId: 'dev_123',
@@ -226,18 +229,18 @@ describe('web/src/utils', () => {
         android: base.android,
       },
     });
-    expect(fromServer.unix).toBe(`curl -fsSL ${origin}/i | sh -s -- ak_live_srv dev_123`);
-    expect(fromServer.windows).toBe(`$k="ak_live_srv";$d="dev_123";irm ${origin}/i.ps1|iex`);
-    expect(fromServer.android).toBe(`curl -fsSL ${origin}/ia | sh -s -- ak_live_srv dev_123`);
+    expect(fromServer.unix).toBe(`curl ${hostOrigin}/i | sh -s -- ak_live_srv dev_123`);
+    expect(fromServer.windows).toBe(`$k="ak_live_srv";$d="dev_123";irm ${hostOrigin}/i.ps1|iex`);
+    expect(fromServer.android).toBe(`curl ${hostOrigin}/ia | sh -s -- ak_live_srv dev_123`);
 
     const unixAlts = buildNoCurlInstallCommands('unix', origin, 'dev_123', 'ak_live_$99abc');
     expect(unixAlts.map((x) => x.command)).toEqual([
-      `wget -qO- ${origin}/i | sh -s -- ak_live_$99abc dev_123`,
-      `uclient-fetch -qO- ${origin}/i | sh -s -- ak_live_$99abc dev_123`,
+      `wget -qO- ${hostOrigin}/i | sh -s -- ak_live_$99abc dev_123`,
+      `uclient-fetch -qO- ${hostOrigin}/i | sh -s -- ak_live_$99abc dev_123`,
     ]);
     const androidAlts = buildNoCurlInstallCommands('android', origin, 'dev_123');
     expect(androidAlts.map((x) => x.command)).toEqual([
-      `wget -qO- ${origin}/ia | sh -s -- YOUR_API_KEY dev_123`,
+      `wget -qO- ${hostOrigin}/ia | sh -s -- YOUR_API_KEY dev_123`,
     ]);
     expect(buildNoCurlInstallCommands('windows', origin, 'dev_123')).toEqual([]);
 
@@ -840,7 +843,9 @@ describe('build artifacts', () => {
     expect(combined).not.toContain('#F4F6F8');
     expect(html).not.toMatch(/https?:\/\/[^"'\s>]+(?:fonts\.googleapis|cdn\.|unpkg|jsdelivr)/i);
 
-    expect(sizeBytes).toBeLessThan(210 * 1024);
+    const gzipBytes = zlib.gzipSync(Buffer.from(combined, 'utf8')).byteLength;
+    expect(gzipBytes).toBeLessThan(135 * 1024);
+    expect(sizeBytes).toBeLessThan(400 * 1024);
 
     expect(mod.UI_HTML).toBe(html);
     expect(mod.UI_JS).toBe(js);
@@ -878,9 +883,9 @@ describe('build artifacts', () => {
 
   it('has zero idle background polling intervals in passive views and install modal', () => {
     const guardedFiles = [
-      'web/src/views/devices.ts',
-      'web/src/views/dashboard.ts',
-      'web/src/views/device-detail.ts',
+      'web/src/views/DevicesView.vue',
+      'web/src/views/DashboardView.vue',
+      'web/src/views/DeviceDetailView.vue',
       'web/src/components/install-modal.ts',
     ];
     for (const relPath of guardedFiles) {

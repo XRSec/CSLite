@@ -33,6 +33,7 @@ import {
   type LogListResponse,
   type LoginRequest,
   type LoginResponse,
+  type ReleaseStorageConfigDTO,
   type SystemCleanupRequest,
   type SystemCleanupResponse,
   type SystemInfoDTO,
@@ -64,6 +65,11 @@ export function setUnauthorizedHandler(fn: () => void): void {
   onUnauth = fn;
 }
 
+let getSessionSignal: (() => AbortSignal | undefined) | null = null;
+export function setSessionSignalGetter(fn: (() => AbortSignal | undefined) | null): void {
+  getSessionSignal = fn;
+}
+
 function q(params?: Record<string, string | number | undefined | null>): string {
   if (!params) return '';
   const qs = new URLSearchParams();
@@ -74,17 +80,31 @@ function q(params?: Record<string, string | number | undefined | null>): string 
   return s ? `?${s}` : '';
 }
 
-async function req<T>(path: string, method = 'GET', body?: unknown, skipAuth = false): Promise<T> {
+async function req<T>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  skipAuth = false,
+  signal?: AbortSignal,
+): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   let bodyStr: string | undefined;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     bodyStr = JSON.stringify(body);
   }
+  const effectiveSignal = signal ?? (method === 'GET' ? getSessionSignal?.() : undefined);
+  const init: RequestInit = { method, headers, body: bodyStr, credentials: 'same-origin' };
+  if (effectiveSignal !== undefined) {
+    init.signal = effectiveSignal;
+  }
   let res: Response;
   try {
-    res = await fetch(path, { method, headers, body: bodyStr, credentials: 'same-origin' });
+    res = await fetch(path, init);
   } catch (err) {
+    if (effectiveSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err;
+    }
     throw new ApiError(0, ErrorCode.INTERNAL_ERROR, err instanceof Error ? err.message : 'Network error');
   }
   const raw = await res.text();
@@ -99,6 +119,12 @@ async function req<T>(path: string, method = 'GET', body?: unknown, skipAuth = f
   const code = parsed && typeof parsed.code === 'number' ? parsed.code : null;
   const msg = (parsed && typeof parsed.message === 'string' && parsed.message) || res.statusText || `HTTP ${res.status}`;
 
+  if (effectiveSignal?.aborted) {
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
+
   if (res.status === 401 || code === ErrorCode.UNAUTHORIZED) {
     if (!skipAuth && onUnauth) onUnauth();
     throw new ApiError(res.status, code ?? ErrorCode.UNAUTHORIZED, msg);
@@ -109,18 +135,33 @@ async function req<T>(path: string, method = 'GET', body?: unknown, skipAuth = f
   return (parsed && 'data' in parsed ? parsed.data : parsed) as T;
 }
 
-const get = <T>(p: string, params?: Record<string, string | number | undefined | null>, skipAuth = false) =>
-  req<T>(`${p}${q(params)}`, 'GET', undefined, skipAuth);
-const post = <T>(p: string, b?: unknown, skipAuth = false) => req<T>(p, 'POST', b, skipAuth);
-const put = <T>(p: string, b?: unknown) => req<T>(p, 'PUT', b);
-const del = <T>(p: string, b?: unknown) => req<T>(p, 'DELETE', b);
+const get = <T>(
+  p: string,
+  params?: Record<string, string | number | undefined | null>,
+  skipAuth = false,
+  signal?: AbortSignal,
+) => req<T>(`${p}${q(params)}`, 'GET', undefined, skipAuth, signal);
+const post = <T>(p: string, b?: unknown, skipAuth = false, signal?: AbortSignal) =>
+  req<T>(p, 'POST', b, skipAuth, signal);
+const put = <T>(p: string, b?: unknown, signal?: AbortSignal) => req<T>(p, 'PUT', b, false, signal);
+const del = <T>(p: string, b?: unknown, signal?: AbortSignal) => req<T>(p, 'DELETE', b, false, signal);
 const enc = encodeURIComponent;
+
+export interface FleetSyncResult {
+  devices: DeviceDTO[];
+  groups: GroupDTO[];
+  total: number;
+  incremental?: boolean;
+  changedIds: string[];
+  structureChanged: boolean;
+  groupsChanged: boolean;
+}
 
 export const api = {
   login: (b: LoginRequest) => post<LoginResponse>('/api/auth/login', b, true),
   logout: () => post<void>('/api/auth/logout', {}),
-  async getMe(skipAuth = false): Promise<UserDTO> {
-    const d = await get<UserDTO | { user: UserDTO }>('/api/auth/me', undefined, skipAuth);
+  async getMe(skipAuth = false, signal?: AbortSignal): Promise<UserDTO> {
+    const d = await get<UserDTO | { user: UserDTO }>('/api/auth/me', undefined, skipAuth, signal);
     return d && typeof d === 'object' && 'user' in d && d.user ? d.user : (d as UserDTO);
   },
   changePassword: (b: ChangePasswordRequest) => post<void>('/api/auth/password', b),
@@ -157,8 +198,8 @@ export const api = {
   deleteDevice: (id: string) => del<void>(`/api/devices/${enc(id)}`),
   batchDeleteDevices: (ids: string[]) => post<{ deleted_count?: number }>('/api/devices/batch-delete', { ids } satisfies BatchDeleteDevicesRequest),
 
-  async listGroups(): Promise<GroupDTO[]> {
-    const d = await get<GroupDTO[] | { groups?: GroupDTO[] }>('/api/groups');
+  async listGroups(signal?: AbortSignal): Promise<GroupDTO[]> {
+    const d = await get<GroupDTO[] | { groups?: GroupDTO[] }>('/api/groups', undefined, false, signal);
     return Array.isArray(d) ? d : d?.groups ?? [];
   },
   createGroup: (b: CreateGroupRequest) => post<GroupDTO>('/api/groups', b),
@@ -195,31 +236,54 @@ export const api = {
     get<LogListResponse<AuditLogDTO>>('/api/logs/user', p),
 
   getSystemInfo: () => get<SystemInfoDTO>('/api/system/info'),
+  getReleaseStorage: () => get<ReleaseStorageConfigDTO>('/api/system/release-storage'),
   updateSystemSettings: (b: UpdateSystemSettingsRequest) => put<SystemInfoDTO>('/api/system/settings', b),
   runSystemCleanup: (b: SystemCleanupRequest = {}) => post<SystemCleanupResponse>('/api/system/cleanup', b),
   getHealth: () => get<unknown>('/health', undefined, true),
-  async fetchFleet(opts?: { forceFull?: boolean }): Promise<{
-    devices: DeviceDTO[];
-    groups: GroupDTO[];
-    total: number;
-    incremental?: boolean;
-    changedIds: string[];
-    structureChanged: boolean;
-    groupsChanged: boolean;
-  }> {
+  async fetchFleet(opts?: { forceFull?: boolean; signal?: AbortSignal }): Promise<FleetSyncResult> {
     const uid = state.user?.id;
+    if (uid === undefined) {
+      throw new ApiError(401, ErrorCode.UNAUTHORIZED, 'Unauthorized');
+    }
     const snap = loadFleetSnapshot(uid);
     const useInc = !opts?.forceFull && snap.canIncremental;
     const [devRes, groups] = await Promise.all([
-      get<DeviceListResponse>('/api/devices', {
-        per_page: 200,
-        since: useInc ? snap.syncCursor : undefined,
-      }),
-      api.listGroups().catch(() => snap.groups),
+      get<DeviceListResponse>(
+        '/api/devices',
+        {
+          per_page: 200,
+          since: useInc ? snap.syncCursor : undefined,
+        },
+        false,
+        opts?.signal,
+      ),
+      api.listGroups(opts?.signal),
     ]);
+    if (state.user?.id !== uid) {
+      return {
+        devices: [],
+        groups: [],
+        total: 0,
+        incremental: false,
+        changedIds: [],
+        structureChanged: false,
+        groupsChanged: false,
+      };
+    }
     let merged = mergeFleetSnapshot(uid, devRes, groups);
     if (merged.missingIds) {
-      const fullRes = await get<DeviceListResponse>('/api/devices', { per_page: 200 });
+      const fullRes = await get<DeviceListResponse>('/api/devices', { per_page: 200 }, false, opts?.signal);
+      if (state.user?.id !== uid) {
+        return {
+          devices: [],
+          groups: [],
+          total: 0,
+          incremental: false,
+          changedIds: [],
+          structureChanged: false,
+          groupsChanged: false,
+        };
+      }
       merged = mergeFleetSnapshot(uid, fullRes, groups);
       return {
         devices: merged.devices,
@@ -235,7 +299,7 @@ export const api = {
       devices: merged.devices,
       groups: merged.groups,
       total: merged.total,
-      incremental: Boolean(devRes.incremental),
+      incremental: Boolean(useInc && devRes.incremental),
       changedIds: merged.changedIds,
       structureChanged: merged.structureChanged,
       groupsChanged: merged.groupsChanged,

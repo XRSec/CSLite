@@ -28,22 +28,22 @@ install_android() {
 	if [ "$LITE_MODE" -eq 0 ]; then
 		try_url="$BIN_URL"
 		if [ -z "$try_url" ]; then
-			if [ "$VERSION" = "latest" ]; then
-				try_url="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-agent-linux-${ARCH}"
-			else
-				try_url="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-agent-linux-${ARCH}"
-			fi
+			[ -n "${SERVER_BASE:-}" ] && [ -n "${API_KEY:-}" ] || {
+				echo "Error: --server and --key are required to download cslite-agent." >&2
+				exit 1
+			}
+			try_url="${SERVER_BASE}/api/agent/download/${VERSION}/cslite-agent-linux-${ARCH}"
 		fi
 		echo "Downloading cslite-agent (android/${ARCH}, env=${android_env}) from ${try_url}..."
-		if fetch_file "$try_url" "$tmp_dl" "$DL_TOOL" 20 2>/dev/null && verify_binary_magic "$tmp_dl" "android"; then
+		if fetch_file "$try_url" "$tmp_dl" "$DL_TOOL" 20 "$API_KEY" && verify_binary_magic "$tmp_dl" "android"; then
 			install_bin="${install_dir}/cslite-agent"
 			chmod 0755 "$tmp_dl"
 			mv "$tmp_dl" "$install_bin"
 			mode="full"
 		else
-			echo "Go binary release not available at ${try_url}; using server-hosted lite agent..."
+			echo "Error: failed to download cslite-agent from ${try_url}; pass --lite to install lite agent." >&2
 			rm -f "$tmp_dl"
-			LITE_MODE=1
+			exit 1
 		fi
 	fi
 

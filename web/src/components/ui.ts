@@ -1,7 +1,6 @@
 import type { ExecutionDeviceResultDTO } from '../../../shared/types';
-import { api } from '../api';
 import { icons } from '../icons';
-import { copyText, setManagedInterval } from '../state';
+import { copyText } from '../state';
 import { computeDiffLines, esc, formatElapsed, stripAnsi } from '../utils';
 import { exitCodeBadge, logDownloadUrl, statusBadge } from './badges';
 import { selectHtml } from './ui-overlays';
@@ -155,7 +154,7 @@ export function initCodeCopyHandler(): void {
   codeCopyReady = true;
   bindCopyClicks((target, ev) => {
     const box = target.closest<HTMLElement>('.code-box');
-    if (!box || !target.closest('.code-copy, .code-pre')) return null;
+    if (!box || box.hasAttribute('data-vue-codebox') || !target.closest('.code-copy, .code-pre')) return null;
     const text = box.querySelector('.code-pre code')?.textContent?.trim() ?? '';
     if (!text) return null;
     if (ev.type === 'click' && !target.closest('.code-copy')) {
@@ -327,37 +326,4 @@ export function bindCopyButtons(container: ParentNode): void {
     ev.stopPropagation();
     void copyText(el.dataset.copyText ?? '', '已复制输出');
   });
-}
-
-export function startCommandPolling(opts: {
-  cmdId: string;
-  isStale: () => boolean;
-  onUpdate: (results: ExecutionDeviceResultDTO[], allDone: boolean) => void;
-  intervalMs?: number;
-}): () => void {
-  let active = true;
-  let stopTimer: (() => void) | null = null;
-  const stop = () => {
-    active = false;
-    if (stopTimer) {
-      stopTimer();
-      stopTimer = null;
-    }
-  };
-  const tick = async () => {
-    if (!active || opts.isStale()) return;
-    try {
-      const res = await api.getCommandResults(opts.cmdId);
-      if (!active || opts.isStale()) return;
-      const list = res.executions?.[0]?.device_results ?? [];
-      const done = list.length > 0 && list.every((r) => isTerminalExecStatus(r.status));
-      if (done) stop();
-      opts.onUpdate(list, done);
-    } catch {
-      /* retry next tick */
-    }
-  };
-  stopTimer = setManagedInterval(() => void tick(), opts.intervalMs ?? 1200);
-  void tick();
-  return stop;
 }

@@ -2,13 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as esbuild from 'esbuild';
+import vue from '@vitejs/plugin-vue';
+import { build as viteBuild } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
 const entryTs = path.join(__dirname, 'src', 'main.ts');
-const entryCss = path.join(__dirname, 'src', 'styles.css');
 const distDir = path.join(__dirname, 'dist');
 const distHtml = path.join(distDir, 'index.html');
 const uiBundleTs = path.join(rootDir, 'server', 'src', 'ui-bundle.ts');
@@ -105,30 +105,41 @@ function buildScriptsBundle() {
 }
 
 export async function buildWeb() {
-  const [jsResult, cssResult] = await Promise.all([
-    esbuild.build({
-      entryPoints: [entryTs],
-      bundle: true,
-      minify: true,
-      format: 'iife',
-      target: ['es2022'],
-      platform: 'browser',
+  const rolled = await viteBuild({
+    root: __dirname,
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [vue()],
+    define: {
+      'process.env.NODE_ENV': '"production"',
+      __VUE_OPTIONS_API__: false,
+      __VUE_PROD_DEVTOOLS__: false,
+      __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+    },
+    build: {
       write: false,
-      legalComments: 'none',
-      charset: 'utf8',
-    }),
-    esbuild.build({
-      entryPoints: [entryCss],
-      bundle: true,
-      minify: true,
-      write: false,
-      legalComments: 'none',
-      charset: 'utf8',
-    }),
-  ]);
+      target: 'es2022',
+      minify: 'esbuild',
+      cssCodeSplit: false,
+      assetsInlineLimit: 0,
+      lib: {
+        entry: entryTs,
+        formats: ['iife'],
+        name: 'CSLiteWeb',
+        fileName: () => 'app.js',
+      },
+    },
+  });
 
-  const rawJs = jsResult.outputFiles[0]?.text ?? '';
-  const rawCss = cssResult.outputFiles[0]?.text ?? '';
+  const outputs = Array.isArray(rolled) ? rolled[0]?.output ?? [] : 'output' in rolled ? rolled.output : [];
+  let rawJs = '';
+  let rawCss = '';
+  for (const item of outputs) {
+    if (item.type === 'chunk' && item.isEntry) rawJs = item.code;
+    else if (item.type === 'asset' && item.fileName.endsWith('.css')) {
+      rawCss += typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf8');
+    }
+  }
 
   const jsHash = crypto.createHash('sha256').update(rawJs, 'utf8').digest('hex').slice(0, 10);
   const cssHash = crypto.createHash('sha256').update(rawCss, 'utf8').digest('hex').slice(0, 10);

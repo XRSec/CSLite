@@ -22,6 +22,8 @@ export interface AppConfig {
   sessionTtlSeconds: number;
   cookieSecure?: boolean;
   publicBaseUrl?: string;
+  agentBaseUrl?: string;
+  forceWebHttps: boolean;
   encryptionKey?: string;
   originSecret?: string;
   originSecretHeader: string;
@@ -31,6 +33,8 @@ export interface AppConfig {
   defaultTimeoutSeconds: number;
   maxPayloadBytes: number;
   maxOutputBytes: number;
+  downloadPerKeyHourly: number;
+  downloadGlobalDaily: number;
 }
 
 function parsePositiveInt(val: string | undefined, fallback: number): number {
@@ -69,6 +73,9 @@ export function buildConfig(
   const publicBaseUrl =
     (env.PUBLIC_BASE_URL?.trim() || env.CSLITE_PUBLIC_BASE_URL?.trim() || '').replace(/\/+$/, '') ||
     undefined;
+  const agentBaseUrl =
+    (env.CSLITE_AGENT_BASE_URL?.trim() || '').replace(/\/+$/, '') || undefined;
+  const forceWebHttps = parseOptionalBool(env.CSLITE_FORCE_WEB_HTTPS) ?? false;
   const encryptionKey =
     env.CSLITE_ENCRYPTION_KEY?.trim() || env.CSLITE_SECRET?.trim() || undefined;
   const originSecret = env.CSLITE_ORIGIN_SECRET?.trim() || undefined;
@@ -100,6 +107,8 @@ export function buildConfig(
     sessionTtlSeconds: parsePositiveInt(env.CSLITE_SESSION_TTL, 7 * 24 * 3600),
     cookieSecure: parseOptionalBool(env.CSLITE_COOKIE_SECURE),
     publicBaseUrl,
+    agentBaseUrl,
+    forceWebHttps,
     encryptionKey,
     originSecret,
     originSecretHeader,
@@ -109,5 +118,7 @@ export function buildConfig(
     defaultTimeoutSeconds: parsePositiveInt(env.CSLITE_DEFAULT_TIMEOUT, 1800),
     maxPayloadBytes: 1024 * 1024,
     maxOutputBytes: 256 * 1024,
+    downloadPerKeyHourly: parsePositiveInt(env.CSLITE_DOWNLOAD_KEY_HOURLY_LIMIT, 10),
+    downloadGlobalDaily: parsePositiveInt(env.CSLITE_DOWNLOAD_GLOBAL_DAILY_LIMIT, 500),
   };
 }

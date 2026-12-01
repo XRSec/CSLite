@@ -178,6 +178,19 @@ export function getRequestOrigin(c: Context): string {
   }
 }
 
+/**
+ * Resolves the plain HTTP origin for agent scripts, registration, heartbeats,
+ * and binary downloads so low-memory / no-TLS devices never hit HTTPS.
+ */
+export function getAgentOrigin(c: Context): string {
+  const cfg = c.get('config') as AppConfig | undefined;
+  if (cfg?.agentBaseUrl) {
+    return cfg.agentBaseUrl;
+  }
+  const base = getRequestOrigin(c);
+  return base.replace(/^https:\/\//i, 'http://');
+}
+
 export function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
   try {

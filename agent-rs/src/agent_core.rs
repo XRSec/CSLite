@@ -1,15 +1,24 @@
 use std::collections::HashSet;
+use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::client::{default_user_agent, Client};
-use crate::config::{clear_state, load_state, save_state, AgentState, Config, DEFAULT_VERSION};
+use crate::config::{
+    clear_config_identity, clear_state, load_state, upsert_config_identity, Config,
+    DEFAULT_VERSION,
+};
 use crate::exec::execute_command;
 use crate::metrics::{detect_platform, MetricsCollector, PlatformInfo};
 use crate::protocol::{
     CommandTask, HeartbeatRequest, PollCommandsRequest, RegisterRequest, ResultRequest,
+};
+use crate::service::is_service_managed;
+use crate::upgrader::{
+    exec_replace_self, execute_self_upgrade, load_upgrade_request, upgrade_file_path,
+    UPGRADE_HEALTH_WINDOW_SEC,
 };
 
 const MAX_WORKERS: usize = 4;
@@ -201,14 +210,43 @@ impl AgentRuntime {
 
     pub fn ensure_registered(&self) -> Result<(), String> {
         let _guard = self.reg_lock.lock().unwrap();
-        if !self.cfg.state_path.as_os_str().is_empty() {
-            if let Ok(st) = load_state(&self.cfg.state_path) {
-                if st.server_url == self.client.base_url()
+        let expected_api = self.client.base_url();
+        let expected_srv = expected_api.strip_suffix("/api").unwrap_or(expected_api);
+
+        let matches_server = |srv: &str| -> bool {
+            let s = srv.trim().trim_end_matches('/');
+            s == expected_api || s == expected_srv
+        };
+
+        if !self.cfg.config_path.as_os_str().is_empty() {
+            if let Ok(st) = load_state(&self.cfg.config_path) {
+                if matches_server(&st.server_url)
                     && (self.cfg.device_id.is_empty() || st.device_id == self.cfg.device_id)
                 {
                     self.set_identity(st.agent_id.clone(), st.device_id.clone());
                     eprintln!(
-                        "[cslite-agent] loaded persisted state agent_id={} device_id={}",
+                        "[cslite-agent] loaded persisted identity from config agent_id={} device_id={}",
+                        st.agent_id, st.device_id
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        if !self.cfg.state_path.as_os_str().is_empty() {
+            if let Ok(st) = load_state(&self.cfg.state_path) {
+                if matches_server(&st.server_url)
+                    && (self.cfg.device_id.is_empty() || st.device_id == self.cfg.device_id)
+                {
+                    self.set_identity(st.agent_id.clone(), st.device_id.clone());
+                    let _ = upsert_config_identity(
+                        &self.cfg.config_path,
+                        &st.agent_id,
+                        &st.device_id,
+                        expected_api,
+                    );
+                    let _ = clear_state(&self.cfg.state_path);
+                    eprintln!(
+                        "[cslite-agent] migrated identity from state.env to config.env agent_id={} device_id={}",
                         st.agent_id, st.device_id
                     );
                     return Ok(());
@@ -240,6 +278,9 @@ impl AgentRuntime {
         let (cur_agent_id, _) = self.identity();
         if !cur_agent_id.is_empty() && cur_agent_id != failed_agent_id {
             return Ok(());
+        }
+        if !self.cfg.config_path.as_os_str().is_empty() {
+            let _ = clear_config_identity(&self.cfg.config_path);
         }
         if !self.cfg.state_path.as_os_str().is_empty() {
             let _ = clear_state(&self.cfg.state_path);
@@ -274,17 +315,18 @@ impl AgentRuntime {
         self.set_identity(resp.agent_id.clone(), resp.device_id.clone());
         self.last_metrics_sync_sec.store(0, Ordering::SeqCst);
         self.apply_server_intervals(resp.heartbeat_interval, resp.poll_interval);
-        if !self.cfg.state_path.as_os_str().is_empty() {
-            if let Err(e) = save_state(
-                &self.cfg.state_path,
-                &AgentState {
-                    agent_id: resp.agent_id.clone(),
-                    device_id: resp.device_id.clone(),
-                    server_url: self.client.base_url().to_string(),
-                },
+        if !self.cfg.config_path.as_os_str().is_empty() {
+            if let Err(e) = upsert_config_identity(
+                &self.cfg.config_path,
+                &resp.agent_id,
+                &resp.device_id,
+                self.client.base_url(),
             ) {
-                eprintln!("[cslite-agent] failed to save state: {e}");
+                eprintln!("[cslite-agent] failed to persist identity into config: {e}");
             }
+        }
+        if !self.cfg.state_path.as_os_str().is_empty() {
+            let _ = clear_state(&self.cfg.state_path);
         }
         eprintln!(
             "[cslite-agent] registered agent_id={} device_id={} platform={}/{}",
@@ -517,6 +559,61 @@ impl AgentRuntime {
             }
         });
 
+        // Self-upgrade watcher thread (skipped during staged preflight probe)
+        let is_probe = std::env::var("CSLITE_UPGRADE_PROBE").as_deref() == Ok("1");
+        let rt_upg = Arc::clone(self);
+        let upg_handle = thread::spawn(move || {
+            if is_probe {
+                return;
+            }
+            let upg_path = upgrade_file_path(&rt_upg.cfg);
+            let exe_before_swap = std::env::current_exe().ok().map(|p| {
+                let s = p.to_string_lossy().into_owned();
+                std::path::PathBuf::from(s.strip_suffix(" (deleted)").unwrap_or(&s))
+            });
+            while !should_stop() {
+                sleep_interruptible(Duration::from_secs(3));
+                if should_stop() {
+                    break;
+                }
+                if !upg_path.is_file() {
+                    continue;
+                }
+                let req = load_upgrade_request(&upg_path);
+                let _ = fs::remove_file(&upg_path);
+                match req {
+                    Ok(r) => {
+                        match execute_self_upgrade(
+                            &rt_upg.cfg,
+                            &r,
+                            Duration::from_secs(UPGRADE_HEALTH_WINDOW_SEC),
+                        ) {
+                            Ok(true) => {
+                                if is_service_managed(rt_upg.cfg.user_mode) {
+                                    eprintln!("[cslite-agent] upgrade applied; exiting for service manager restart");
+                                    request_stop();
+                                } else {
+                                    eprintln!("[cslite-agent] upgrade applied; exec-replacing standalone process");
+                                    if let Err(e) = exec_replace_self(exe_before_swap.as_deref()) {
+                                        eprintln!("[cslite-agent] execv failed ({e}); exiting");
+                                        request_stop();
+                                    }
+                                }
+                                break;
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                eprintln!("[cslite-agent] self-upgrade failed: {e}");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("[cslite-agent] invalid upgrade.env removed: {e}");
+                    }
+                }
+            }
+        });
+
         while !should_stop() {
             let delay = self.next_poll_delay();
             sleep_interruptible(delay);
@@ -557,6 +654,7 @@ impl AgentRuntime {
 
         drop(tx);
         let _ = hb_handle.join();
+        let _ = upg_handle.join();
         for w in workers {
             let _ = w.join();
         }

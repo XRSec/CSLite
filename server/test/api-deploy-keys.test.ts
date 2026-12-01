@@ -67,10 +67,10 @@ describe("Cslite API — Per-Device Deploy Keys & Migrations", () => {
     expect(devA.body.data.api_key_id).toMatch(/^key_/);
     expect(devA.body.data.api_key_prefix).toBe(`${devA.body.data.api_key.slice(0, 12)}...`);
     expect(devA.body.data.install_command).toBe(
-      `curl -fsSL https://ctrl.example.com/i | sh -s -- ${devA.body.data.api_key} ${devA.body.data.id}`,
+      `curl ctrl.example.com/i | sh -s -- ${devA.body.data.api_key} ${devA.body.data.id}`,
     );
     expect(devA.body.data.install_commands.windows).toBe(
-      `$k="${devA.body.data.api_key}";$d="${devA.body.data.id}";irm https://ctrl.example.com/i.ps1|iex`,
+      `$k="${devA.body.data.api_key}";$d="${devA.body.data.id}";irm ctrl.example.com/i.ps1|iex`,
     );
 
     // f) CSLITE_ENCRYPTION_KEY seals key_secret with enc1:... in SQLite
@@ -301,7 +301,7 @@ describe("Cslite API — Per-Device Deploy Keys & Migrations", () => {
     expect(deployRepeat1.body.data.created).toBe(false);
     expect(deployRepeat1.body.data.rotated).toBe(false);
     expect(deployRepeat1.body.data.install_command).toBe(
-      `curl -fsSL https://ctrl.example.com/i | sh -s -- ${devA.body.data.api_key} ${devA.body.data.id}`,
+      `curl ctrl.example.com/i | sh -s -- ${devA.body.data.api_key} ${devA.body.data.id}`,
     );
 
     // Non-owner alice cannot call deploy-key on admin's device
@@ -553,7 +553,7 @@ describe("Cslite API — Per-Device Deploy Keys & Migrations", () => {
     expect(code).toMatch(/^\d{6}$/);
     expect(enabledRes.body.data.max_uses).toBe(5);
     expect(enabledRes.body.data.remaining_uses).toBe(5);
-    expect(enabledRes.body.data.curl_command).toBe('curl -fsSL https://cs.example.com/i | sh');
+    expect(enabledRes.body.data.curl_command).toBe('curl cs.example.com/i | sh');
 
     // Naked numeric root path must NOT redeem (falls through to UI SPA shell)
     const nakedRes = await app.request(`https://cs.example.com/${code}`, {

@@ -218,31 +218,6 @@ detect_arch() {
 	esac
 }
 
-is_http_only_wget() {
-	tool="$1"
-	help_out="$("$tool" --help </dev/null 2>&1 || true)"
-	case "$help_out" in
-		*"Retrieve files via HTTP or FTP"*) return 0 ;;
-	esac
-	case "$help_out" in
-		*--https*|*--ca-certificate*|*--no-check-certificate*) return 1 ;;
-	esac
-	case "$help_out" in
-		*BusyBox*|*"Usage: wget"*|*"Usage: uclient-fetch"*) return 0 ;;
-	esac
-	return 1
-}
-
-find_openssl_bin() {
-	for ossl in openssl /usr/bin/openssl; do
-		case "$ossl" in
-			/*) [ -x "$ossl" ] && { printf '%s' "$ossl"; return 0; } ;;
-			*) command -v "$ossl" >/dev/null 2>&1 && { command -v "$ossl"; return 0; } ;;
-		esac
-	done
-	return 1
-}
-
 probe_downloader() {
 	if [ -n "${CSLITE_DOWNLOADER:-}" ]; then
 		printf '%s' "$CSLITE_DOWNLOADER"
@@ -254,23 +229,14 @@ probe_downloader() {
 			return 0
 		fi
 	done
-	http_only_wget=""
 	for tool in wget /system/bin/wget; do
 		if command -v "$tool" >/dev/null 2>&1 || [ -x "$tool" ]; then
-			if is_http_only_wget "$tool"; then
-				[ -z "$http_only_wget" ] && http_only_wget="$tool"
-			else
-				printf '%s' "$tool"
-				return 0
-			fi
+			printf '%s' "$tool"
+			return 0
 		fi
 	done
 	if command -v uclient-fetch >/dev/null 2>&1; then
 		printf 'uclient-fetch'
-		return 0
-	fi
-	if ossl_bin="$(find_openssl_bin)"; then
-		printf '%s' "$ossl_bin"
 		return 0
 	fi
 	for bb in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do
@@ -279,387 +245,8 @@ probe_downloader() {
 			return 0
 		fi
 	done
-	if [ -n "$http_only_wget" ]; then
-		printf '%s' "$http_only_wget"
-		return 0
-	fi
-	echo "Error: curl, wget, uclient-fetch, or openssl is required." >&2
+	echo "Error: curl, wget, or uclient-fetch is required." >&2
 	exit 1
-}
-
-parse_http_url() {
-	raw_url="$1"
-	URL_SCHEME=""
-	URL_HOST=""
-	URL_PORT=""
-	URL_PATH="/"
-	URL_HOST_HDR=""
-
-	case "$raw_url" in
-		https://*) URL_SCHEME="https"; rest="${raw_url#https://}" ;;
-		http://*) URL_SCHEME="http"; rest="${raw_url#http://}" ;;
-		*) return 1 ;;
-	esac
-
-	rest="${rest%%#*}"
-	auth_no_q="${rest%%\?*}"
-	case "$auth_no_q" in
-		*/*)
-			authority="${auth_no_q%%/*}"
-			URL_PATH="/${rest#*/}"
-			;;
-		*)
-			authority="$auth_no_q"
-			if [ "$auth_no_q" != "$rest" ]; then
-				URL_PATH="/?${rest#*\?}"
-			else
-				URL_PATH="/"
-			fi
-			;;
-	esac
-	case "$authority" in
-		*@*) authority="${authority##*@}" ;;
-	esac
-	[ -n "$authority" ] || return 1
-
-	is_v6=0
-	case "$authority" in
-		\[*\]:*)
-			is_v6=1
-			tmp="${authority#\[}"
-			URL_HOST="${tmp%%\]:*}"
-			URL_PORT="${authority##*\]:}"
-			;;
-		\[*\])
-			is_v6=1
-			tmp="${authority#\[}"
-			URL_HOST="${tmp%\]}"
-			;;
-		*:*)
-			URL_HOST="${authority%%:*}"
-			URL_PORT="${authority#*:}"
-			;;
-		*)
-			URL_HOST="$authority"
-			;;
-	esac
-	[ -n "$URL_HOST" ] || return 1
-
-	if [ -z "$URL_PORT" ]; then
-		if [ "$URL_SCHEME" = "https" ]; then
-			URL_PORT="443"
-		else
-			URL_PORT="80"
-		fi
-	fi
-	case "$URL_PORT" in
-		''|*[!0-9]*) return 1 ;;
-	esac
-
-	if [ "$is_v6" -eq 1 ]; then
-		URL_HOST_HDR="[${URL_HOST}]"
-	else
-		URL_HOST_HDR="$URL_HOST"
-	fi
-	if { [ "$URL_SCHEME" = "https" ] && [ "$URL_PORT" != "443" ]; } || \
-	   { [ "$URL_SCHEME" = "http" ] && [ "$URL_PORT" != "80" ]; }; then
-		URL_HOST_HDR="${URL_HOST_HDR}:${URL_PORT}"
-	fi
-	return 0
-}
-
-resolve_redirect_url() {
-	loc="$1"
-	case "$loc" in
-		http://*|https://*)
-			printf '%s' "$loc"
-			return 0
-			;;
-		//*)
-			printf '%s:%s' "$URL_SCHEME" "$loc"
-			return 0
-			;;
-	esac
-	origin_host="$URL_HOST"
-	case "$origin_host" in
-		*:*) origin_host="[${origin_host}]" ;;
-	esac
-	if { [ "$URL_SCHEME" = "https" ] && [ "$URL_PORT" = "443" ]; } || \
-	   { [ "$URL_SCHEME" = "http" ] && [ "$URL_PORT" = "80" ]; }; then
-		origin="${URL_SCHEME}://${origin_host}"
-	else
-		origin="${URL_SCHEME}://${origin_host}:${URL_PORT}"
-	fi
-	case "$loc" in
-		/*)
-			printf '%s%s' "$origin" "$loc"
-			;;
-		*)
-			base_dir="${URL_PATH%%\?*}"
-			case "$base_dir" in
-				*/*) base_dir="${base_dir%/*}/" ;;
-				*) base_dir="/" ;;
-			esac
-			printf '%s%s%s' "$origin" "$base_dir" "$loc"
-			;;
-	esac
-}
-
-write_http_get() {
-	req_path="$1"
-	host_hdr="$2"
-	req_ref="${3:-}"
-	printf 'GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: CSLite-Installer/1.0\r\n' "$req_path" "$host_hdr"
-	[ -n "$req_ref" ] && printf 'Referer: %s\r\n' "$req_ref"
-	printf 'Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n'
-}
-
-openssl_fetch() {
-	cur_url="$1"
-	dest="$2"
-	ossl_bin="$3"
-	hop=0
-
-	while :; do
-		if ! parse_http_url "$cur_url"; then
-			return 1
-		fi
-		raw_f="${dest}.raw.$$"
-		rm -f "$raw_f" "$dest"
-		ref_hdr=""
-		if [ -n "${SERVER_BASE:-}" ]; then
-			case "$cur_url" in
-				"${SERVER_BASE}/"*) ref_hdr="${SERVER_BASE}/install" ;;
-			esac
-		fi
-
-		echo "Fetching ${cur_url} via ${ossl_bin}..." >&2
-		trc=0
-		if [ "$URL_SCHEME" = "https" ]; then
-			connect_host="$URL_HOST"
-			case "$connect_host" in
-				*:*) connect_host="[${connect_host}]" ;;
-			esac
-			write_http_get "$URL_PATH" "$URL_HOST_HDR" "$ref_hdr" | \
-				"$ossl_bin" s_client -quiet -ign_eof -connect "${connect_host}:${URL_PORT}" -servername "$URL_HOST" >"$raw_f" 2>/dev/null || trc=$?
-		elif [ "$URL_SCHEME" = "http" ]; then
-			nc_bin=""
-			if command -v nc >/dev/null 2>&1; then
-				nc_bin="nc"
-			elif [ -x /usr/bin/nc ]; then
-				nc_bin="/usr/bin/nc"
-			elif [ -x /bin/nc ]; then
-				nc_bin="/bin/nc"
-			fi
-			if [ -z "$nc_bin" ]; then
-				rm -f "$raw_f"
-				return 1
-			fi
-			write_http_get "$URL_PATH" "$URL_HOST_HDR" "$ref_hdr" | \
-				"$nc_bin" "$URL_HOST" "$URL_PORT" >"$raw_f" 2>/dev/null || trc=$?
-		else
-			rm -f "$raw_f"
-			return 1
-		fi
-
-		if [ ! -s "$raw_f" ]; then
-			rm -f "$raw_f"
-			return 1
-		fi
-
-		meta="$(LC_ALL=C awk -v out_f="$dest" '
-		function hex_val(ch,    i) {
-			i = index("0123456789abcdef", tolower(ch))
-			return (i > 0) ? (i - 1) : -1
-		}
-		function parse_hex(s,    i, n, d, v) {
-			v = 0
-			n = length(s)
-			if (n == 0) return -1
-			for (i = 1; i <= n; i++) {
-				d = hex_val(substr(s, i, 1))
-				if (d < 0) return -1
-				v = v * 16 + d
-			}
-			return v
-		}
-		BEGIN {
-			in_body = 0
-			got_status = 0
-			status = 0
-			chunked = 0
-			hdr_bytes = 0
-			loc = ""
-			cstate = "size"
-			chunk_rem = 0
-			chunk_done = 0
-			want_body = 0
-		}
-		{
-			if (!in_body) {
-				hdr_bytes += length($0) + 1
-				clean = $0
-				sub(/\r$/, "", clean)
-				if (clean == "") {
-					if (status == 100) {
-						got_status = 0
-						status = 0
-						chunked = 0
-						loc = ""
-						next
-					}
-					in_body = 1
-					want_body = (status >= 200 && status < 300) ? 1 : 0
-					if (!chunked || !want_body) {
-						exit
-					}
-					printf "" > out_f
-					next
-				}
-				if (!got_status) {
-					got_status = 1
-					if (match(clean, /^HTTP\/[0-9.]*[ \t]+[0-9][0-9][0-9]/)) {
-						sp = index(clean, " ")
-						if (sp == 0) sp = index(clean, "\t")
-						rest_st = substr(clean, sp + 1)
-						sub(/^[ \t]+/, "", rest_st)
-						status = substr(rest_st, 1, 3) + 0
-					}
-				} else {
-					low = tolower(clean)
-					if (low ~ /^transfer-encoding:[ \t]*.*chunked/) {
-						chunked = 1
-					} else if (index(low, "location:") == 1) {
-						loc = substr(clean, 10)
-						sub(/^[ \t]+/, "", loc)
-						sub(/[ \t]+$/, "", loc)
-					}
-				}
-				next
-			}
-			if (cstate == "done") next
-			if (cstate == "crlf") {
-				if ($0 != "" && $0 != "\r") {
-					status = 0
-					exit
-				}
-				cstate = "size"
-				next
-			}
-			if (cstate == "size") {
-				sz_line = $0
-				sub(/\r$/, "", sz_line)
-				sub(/;.*$/, "", sz_line)
-				gsub(/^[ \t]+|[ \t]+$/, "", sz_line)
-				if (sz_line == "") next
-				chunk_rem = parse_hex(sz_line)
-				if (chunk_rem < 0) {
-					status = 0
-					exit
-				}
-				if (chunk_rem == 0) {
-					cstate = "done"
-					chunk_done = 1
-					exit
-				}
-				cstate = "data"
-				next
-			}
-			raw_line = $0 "\n"
-			rlen = length(raw_line)
-			if (rlen <= chunk_rem) {
-				printf "%s", raw_line > out_f
-				chunk_rem -= rlen
-				if (chunk_rem == 0) {
-					cstate = "crlf"
-				}
-			} else {
-				printf "%s", substr(raw_line, 1, chunk_rem) > out_f
-				chunk_rem = 0
-				cstate = "size"
-			}
-		}
-		END {
-			if (!in_body) status = 0
-			if (chunked && want_body) close(out_f)
-			printf "%d|%d|%d|%d|%s\n", status + 0, chunked + 0, hdr_bytes + 0, chunk_done + 0, loc
-		}
-		' "$raw_f")" || { rm -f "$raw_f" "$dest"; return 1; }
-
-		status_code=0
-		is_chunked=0
-		hdr_bytes=0
-		chunk_done=0
-		redir_loc=""
-		IFS='|' read -r status_code is_chunked hdr_bytes chunk_done redir_loc <<EOF || true
-$meta
-EOF
-
-		case "$status_code" in
-			301|302|303|307|308)
-				rm -f "$raw_f" "$dest"
-				[ -n "$redir_loc" ] || return 1
-				hop=$((hop + 1))
-				[ "$hop" -le 5 ] || return 1
-				cur_url="$(resolve_redirect_url "$redir_loc")"
-				continue
-				;;
-			''|*[!0-9]*|0)
-				rm -f "$raw_f" "$dest"
-				return 1
-				;;
-		esac
-
-		if [ "$status_code" -ge 200 ] && [ "$status_code" -lt 300 ]; then
-			if [ "$is_chunked" -eq 1 ]; then
-				if [ "$chunk_done" -ne 1 ]; then
-					rm -f "$raw_f" "$dest"
-					return 1
-				fi
-			else
-				{ dd bs=1 count="$hdr_bytes" >/dev/null 2>&1; cat; } < "$raw_f" > "$dest" || { rm -f "$raw_f" "$dest"; return 1; }
-			fi
-			rm -f "$raw_f"
-			return 0
-		fi
-
-		rm -f "$raw_f" "$dest"
-		return 1
-	done
-}
-
-probe_wget_timeout_flags() {
-	bin="$1"
-	subcmd="${2:-}"
-	if [ -n "$subcmd" ]; then
-		help_out="$("$bin" "$subcmd" --help </dev/null 2>&1 || true)"
-	else
-		help_out="$("$bin" --help </dev/null 2>&1 || true)"
-	fi
-	norm_help=" $(printf '%s' "$help_out" | tr '\t\r\n' '   ') "
-	has_T=0
-	has_t=0
-	case "$norm_help" in
-		*--timeout*|*' -T '*|*'[-T '*|*' -T,'*|*' -T='*|*' -T<'*) has_T=1 ;;
-	esac
-	case "$norm_help" in
-		*--tries*|*' -t '*|*'[-t '*|*' -t,'*|*' -t='*|*' -t<'*) has_t=1 ;;
-	esac
-	printf '%s:%s' "$has_T" "$has_t"
-}
-
-probe_wget_has_header() {
-	bin="$1"
-	subcmd="${2:-}"
-	if [ -n "$subcmd" ]; then
-		help_out="$("$bin" "$subcmd" --help </dev/null 2>&1 || true)"
-	else
-		help_out="$("$bin" --help </dev/null 2>&1 || true)"
-	fi
-	case "$help_out" in
-		*--header*) return 0 ;;
-		*) return 1 ;;
-	esac
 }
 
 fetch_file() {
@@ -667,6 +254,7 @@ fetch_file() {
 	dest="$2"
 	tool="$3"
 	timeout_sec="${4:-}"
+	req_api_key="${5:-}"
 
 	case "$src" in
 		file://*)
@@ -679,10 +267,24 @@ fetch_file() {
 		return $?
 	fi
 
+	case "$src" in
+		https://*)
+			case "$tool" in
+				wget|/system/bin/wget|uclient-fetch|busybox:*)
+					echo "Warning: ${tool} may not support HTTPS for ${src}; please use an http:// server URL." >&2
+					;;
+			esac
+			;;
+	esac
+
 	ref_hdr=""
+	key_hdr=""
 	if [ -n "${SERVER_BASE:-}" ]; then
 		case "$src" in
-			"${SERVER_BASE}/"*) ref_hdr="${SERVER_BASE}/install" ;;
+			"${SERVER_BASE}/"*)
+				ref_hdr="${SERVER_BASE}/install"
+				key_hdr="$req_api_key"
+				;;
 		esac
 	fi
 
@@ -697,57 +299,59 @@ fetch_file() {
 		curl|/system/bin/curl)
 			set -- -fsSL -A "CSLite-Installer/1.0"
 			[ -n "$ref_hdr" ] && set -- "$@" -H "Referer: $ref_hdr"
+			[ -n "$key_hdr" ] && set -- "$@" -H "X-API-Key: $key_hdr"
 			[ -n "$timeout_sec" ] && set -- "$@" --connect-timeout 6 -m "$timeout_sec"
 			"$tool" "$@" -o "$dest" "$src" || rc=$?
-			return "$rc"
-			;;
-		openssl|/usr/bin/openssl|*/openssl)
-			openssl_fetch "$src" "$dest" "$tool" || rc=$?
 			return "$rc"
 			;;
 		wget|/system/bin/wget|uclient-fetch)
 			set -- -q
 			if [ -n "$wget_timeout" ]; then
-				flags_spec="$(probe_wget_timeout_flags "$tool")"
-				[ "${flags_spec%%:*}" = "1" ] && set -- "$@" -T "$wget_timeout"
-				[ "${flags_spec#*:}" = "1" ] && set -- "$@" -t 1
+				help_out="$("$tool" --help </dev/null 2>&1 || true)"
+				case " $(printf '%s' "$help_out" | tr '\t\r\n' '   ') " in
+					*--timeout*|*' -T '*) set -- "$@" -T "$wget_timeout" ;;
+				esac
+				case " $(printf '%s' "$help_out" | tr '\t\r\n' '   ') " in
+					*--tries*|*' -t '*) set -- "$@" -t 1 ;;
+				esac
+			else
+				help_out="$("$tool" --help </dev/null 2>&1 || true)"
 			fi
-			if probe_wget_has_header "$tool"; then
-				set -- "$@" --header="User-Agent: CSLite-Installer/1.0"
-				[ -n "$ref_hdr" ] && set -- "$@" --header="Referer: $ref_hdr"
-			fi
+			case "$help_out" in
+				*--header*)
+					set -- "$@" --header="User-Agent: CSLite-Installer/1.0"
+					[ -n "$ref_hdr" ] && set -- "$@" --header="Referer: $ref_hdr"
+					[ -n "$key_hdr" ] && set -- "$@" --header="X-API-Key: $key_hdr"
+					;;
+			esac
 			"$tool" "$@" -O "$dest" "$src" || rc=$?
+			return "$rc"
 			;;
 		busybox:*)
 			bb="${tool#busybox:}"
 			set -- wget -q
+			help_out="$("$bb" wget --help </dev/null 2>&1 || true)"
 			if [ -n "$wget_timeout" ]; then
-				flags_spec="$(probe_wget_timeout_flags "$bb" wget)"
-				[ "${flags_spec%%:*}" = "1" ] && set -- "$@" -T "$wget_timeout"
-				[ "${flags_spec#*:}" = "1" ] && set -- "$@" -t 1
+				case " $(printf '%s' "$help_out" | tr '\t\r\n' '   ') " in
+					*--timeout*|*' -T '*) set -- "$@" -T "$wget_timeout" ;;
+				esac
+				case " $(printf '%s' "$help_out" | tr '\t\r\n' '   ') " in
+					*--tries*|*' -t '*) set -- "$@" -t 1 ;;
+				esac
 			fi
-			if probe_wget_has_header "$bb" wget; then
-				set -- "$@" --header="User-Agent: CSLite-Installer/1.0"
-				[ -n "$ref_hdr" ] && set -- "$@" --header="Referer: $ref_hdr"
-			fi
+			case "$help_out" in
+				*--header*)
+					set -- "$@" --header="User-Agent: CSLite-Installer/1.0"
+					[ -n "$ref_hdr" ] && set -- "$@" --header="Referer: $ref_hdr"
+					[ -n "$key_hdr" ] && set -- "$@" --header="X-API-Key: $key_hdr"
+					;;
+			esac
 			"$bb" "$@" -O "$dest" "$src" || rc=$?
+			return "$rc"
 			;;
 		*) return 1 ;;
 	esac
-
-	if [ "$rc" -ne 0 ]; then
-		case "$src" in
-			https://*)
-				if ossl_fb="$(find_openssl_bin)"; then
-					openssl_fetch "$src" "$dest" "$ossl_fb"
-					return $?
-				fi
-				;;
-		esac
-	fi
-	return "$rc"
 }
-
 pick_tmp_dir() {
 	td="${TMPDIR:-}"
 	while [ "${td%/}" != "$td" ] && [ "$td" != "/" ]; do
@@ -851,10 +455,6 @@ env_quote() {
 	esac
 }
 
-xml_escape() {
-	printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
-}
-
 write_config_env() {
 	cfg_file="$1"
 	p_int="${POLL_INTERVAL:-5}"
@@ -937,12 +537,7 @@ fetch_lite_script() {
 		rm -f "$dest"
 	fi
 
-	raw_lite="https://raw.githubusercontent.com/${REPO_DEFAULT}/main/agent/openwrt/cslite-agent-lite.sh"
-	if fetch_file "$raw_lite" "$dest" "$DL_TOOL" 2>/dev/null && verify_shell_script "$dest"; then
-		return 0
-	fi
-	rm -f "$dest"
-	echo "Error: failed to download valid cslite-agent-lite.sh from ${server_lite} or fallback sources." >&2
+	echo "Error: failed to download valid cslite-agent-lite.sh from ${server_lite}." >&2
 	exit 1
 }
 
@@ -967,11 +562,6 @@ fetch_openwrt_init() {
 		rm -f "$dest"
 	fi
 
-	raw_init="https://raw.githubusercontent.com/${REPO_DEFAULT}/main/agent/openwrt/cslite-agent.init"
-	if fetch_file "$raw_init" "$dest" "$DL_TOOL" 2>/dev/null && verify_shell_script "$dest"; then
-		return 0
-	fi
-	rm -f "$dest"
 	return 1
 }
 
@@ -1020,22 +610,22 @@ install_android() {
 	if [ "$LITE_MODE" -eq 0 ]; then
 		try_url="$BIN_URL"
 		if [ -z "$try_url" ]; then
-			if [ "$VERSION" = "latest" ]; then
-				try_url="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-agent-linux-${ARCH}"
-			else
-				try_url="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-agent-linux-${ARCH}"
-			fi
+			[ -n "${SERVER_BASE:-}" ] && [ -n "${API_KEY:-}" ] || {
+				echo "Error: --server and --key are required to download cslite-agent." >&2
+				exit 1
+			}
+			try_url="${SERVER_BASE}/api/agent/download/${VERSION}/cslite-agent-linux-${ARCH}"
 		fi
 		echo "Downloading cslite-agent (android/${ARCH}, env=${android_env}) from ${try_url}..."
-		if fetch_file "$try_url" "$tmp_dl" "$DL_TOOL" 20 2>/dev/null && verify_binary_magic "$tmp_dl" "android"; then
+		if fetch_file "$try_url" "$tmp_dl" "$DL_TOOL" 20 "$API_KEY" && verify_binary_magic "$tmp_dl" "android"; then
 			install_bin="${install_dir}/cslite-agent"
 			chmod 0755 "$tmp_dl"
 			mv "$tmp_dl" "$install_bin"
 			mode="full"
 		else
-			echo "Go binary release not available at ${try_url}; using server-hosted lite agent..."
+			echo "Error: failed to download cslite-agent from ${try_url}; pass --lite to install lite agent." >&2
 			rm -f "$tmp_dl"
-			LITE_MODE=1
+			exit 1
 		fi
 	fi
 
@@ -1173,63 +763,6 @@ start_nohup_fallback() {
 	echo "Started cslite-agent in background (pid=${ag_pid}, log=${log_file})"
 }
 
-is_openrc() {
-	command -v rc-service >/dev/null 2>&1 || return 1
-	command -v openrc-run >/dev/null 2>&1 || [ -x /sbin/openrc-run ]
-}
-
-openrc_shell_quote() {
-	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
-}
-
-install_openrc_service() {
-	bin_path="$1"
-	cfg_dir="$2"
-	cfg_file="$3"
-	is_lite="$4"
-	sh_bin="$5"
-	root_pfx="${CSLITE_OPENRC_ROOT:-}"
-	init_dir="${root_pfx}/etc/init.d"
-	init_path="${init_dir}/cslite-agent"
-	log_file="${cfg_dir}/cslite-agent.log"
-	mkdir -p "$init_dir" "$cfg_dir"
-	if [ "$is_lite" -eq 1 ]; then
-		cmd_exec="$sh_bin"
-		cmd_args_inner="$(openrc_shell_quote "$bin_path") run --config $(openrc_shell_quote "$cfg_file")"
-	else
-		cmd_exec="$bin_path"
-		cmd_args_inner="run --config $(openrc_shell_quote "$cfg_file")"
-	fi
-	cmd_exec_q="$(openrc_shell_quote "$cmd_exec")"
-	cmd_args_q="$(openrc_shell_quote "$cmd_args_inner")"
-	log_file_q="$(openrc_shell_quote "$log_file")"
-	cat > "${init_path}.tmp.$$" <<EOF
-#!/sbin/openrc-run
-# CSLite Agent OpenRC init script
-
-name="cslite-agent"
-description="CSLite Cross-Platform Agent"
-command=${cmd_exec_q}
-command_args=${cmd_args_q}
-command_background="yes"
-pidfile="/run/cslite-agent.pid"
-output_log=${log_file_q}
-error_log=${log_file_q}
-
-depend() {
-	need net
-	after firewall
-}
-EOF
-	chmod 0755 "${init_path}.tmp.$$"
-	mv "${init_path}.tmp.$$" "$init_path"
-	if command -v rc-update >/dev/null 2>&1; then
-		rc-update add cslite-agent default >/dev/null 2>&1 || true
-	fi
-	rc-service cslite-agent restart || rc-service cslite-agent start
-	echo "Installed and started OpenRC service cslite-agent (${bin_path})"
-}
-
 OS="$(detect_os)"
 ARCH="$(detect_arch)"
 DL_TOOL="$(probe_downloader)"
@@ -1300,7 +833,7 @@ if [ "$OS" = "android" ]; then
 	exit 0
 fi
 
-# On OpenWrt, automatically choose lite mode if flash space < 3.5 MB (3584 KB).
+# On OpenWrt, automatically choose lite mode if flash space < 800 KB.
 if [ "$OS" = "openwrt" ] && [ "$LITE_MODE" -eq 0 ]; then
 	if df_out="$(df -k /overlay 2>/dev/null)" && [ -n "$df_out" ]; then
 		:
@@ -1311,8 +844,8 @@ if [ "$OS" = "openwrt" ] && [ "$LITE_MODE" -eq 0 ]; then
 	case "$avail_kb" in
 		''|*[!0-9]*) ;;
 		*)
-			if [ "$avail_kb" -lt 3584 ]; then
-				echo "OpenWrt free flash ${avail_kb} KB < 3584 KB; automatically selecting lite agent."
+			if [ "$avail_kb" -lt 800 ]; then
+				echo "OpenWrt free flash ${avail_kb} KB < 800 KB; automatically selecting lite agent."
 				LITE_MODE=1
 			fi
 			;;
@@ -1367,19 +900,19 @@ if [ "$LITE_MODE" -eq 0 ]; then
 	[ "$BIN_OS" = "macos" ] && BIN_OS="darwin"
 
 	TRY_URL="$BIN_URL"
-	DAEMON_URL=""
-	if [ -z "$TRY_URL" ]; then
-		if [ "$VERSION" = "latest" ]; then
-			TRY_URL="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-agent-${BIN_OS}-${ARCH}"
-			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/latest/download/cslite-daemon-${BIN_OS}-${ARCH}"
-		else
-			TRY_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-agent-${BIN_OS}-${ARCH}"
-			DAEMON_URL="https://github.com/${REPO_DEFAULT}/releases/download/${VERSION}/cslite-daemon-${BIN_OS}-${ARCH}"
-		fi
+	AGENT_ASSET="cslite-agent-${BIN_OS}-${ARCH}"
+	if [ -z "$TRY_URL" ] && [ -n "${SERVER_BASE:-}" ] && [ -n "${API_KEY:-}" ]; then
+		case "$SERVER_BASE" in
+			https://*)
+				echo "Warning: SERVER_BASE uses https:// (${SERVER_BASE}); agent installs prefer http:// for low-memory devices without TLS." >&2
+				;;
+		esac
+		TRY_URL="${SERVER_BASE}/api/agent/download/${VERSION}/${AGENT_ASSET}"
 	fi
 
 	echo "Downloading cslite-agent (${OS}/${ARCH}) from ${TRY_URL}..."
-	if fetch_file "$TRY_URL" "$TMP_DL" "$DL_TOOL" 20 2>/dev/null && verify_binary_magic "$TMP_DL" "$OS"; then
+	rm -f "$TMP_DL"
+	if [ -n "$TRY_URL" ] && fetch_file "$TRY_URL" "$TMP_DL" "$DL_TOOL" 20 "$API_KEY" && verify_binary_magic "$TMP_DL" "$OS"; then
 		_bin_runnable=1
 		if [ "$OS" = "macos" ] && [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" != "1" ]; then
 			chmod 0755 "$TMP_DL" 2>/dev/null || true
@@ -1389,27 +922,18 @@ if [ "$LITE_MODE" -eq 0 ]; then
 			INSTALL_BIN="${INSTALL_DIR}/cslite-agent"
 			chmod 0755 "$TMP_DL"
 			mv "$TMP_DL" "$INSTALL_BIN"
-			SERVICE_BIN="$INSTALL_BIN"
-			if [ -n "$DAEMON_URL" ]; then
-				TMP_DAEMON="${TMP_DIR}/cslite-daemon-dl.$$"
-				if fetch_file "$DAEMON_URL" "$TMP_DAEMON" "$DL_TOOL" 20 2>/dev/null && verify_binary_magic "$TMP_DAEMON" "$OS"; then
-					chmod 0755 "$TMP_DAEMON"
-					mv "$TMP_DAEMON" "${INSTALL_DIR}/cslite-daemon"
-					SERVICE_BIN="${INSTALL_DIR}/cslite-daemon"
-				else
-					rm -f "$TMP_DAEMON"
-				fi
-			fi
+			ln -sf cslite-agent "${INSTALL_DIR}/cslite-daemon"
+			SERVICE_BIN="${INSTALL_DIR}/cslite-daemon"
 			INSTALLED_MODE="full"
 		else
-			echo "Downloaded macOS binary cannot execute here (Recovery/arch mismatch); using server-hosted lite agent..."
+			echo "Error: downloaded macOS binary cannot execute here (Recovery/arch mismatch); pass --lite to install lite agent." >&2
 			rm -f "$TMP_DL"
-			LITE_MODE=1
+			exit 1
 		fi
 	else
-		echo "Rust binary release not available at ${TRY_URL}; using server-hosted lite agent..."
+		echo "Error: failed to download cslite-agent binary from server; pass --lite to install lite agent." >&2
 		rm -f "$TMP_DL"
-		LITE_MODE=1
+		exit 1
 	fi
 fi
 
@@ -1456,28 +980,23 @@ if [ -z "${CSLITE_CONFIG_DIR:-}" ]; then
 fi
 CFG_FILE="${CFG_DIR}/config.env"
 
+if [ "$INSTALLED_MODE" = "full" ]; then
+	set -- install --server "$SERVER" --key "$API_KEY" --config "$CFG_FILE"
+	[ -n "$DEVICE_NAME" ] && set -- "$@" --name "$DEVICE_NAME"
+	[ -n "$DEVICE_ID" ] && set -- "$@" --device-id "$DEVICE_ID"
+	[ -n "$POLL_INTERVAL" ] && set -- "$@" --poll "$POLL_INTERVAL"
+	[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
+	[ "$USER_MODE" -eq 1 ] && set -- "$@" --user
+	CSLITE_CONFIG_DIR="$CFG_DIR" exec "$INSTALL_BIN" "$@"
+fi
+
 if [ "${CSLITE_SKIP_SERVICE_EXEC:-0}" = "1" ]; then
-	if [ "$INSTALLED_MODE" = "lite" ]; then
-		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
-	else
-		write_config_env "$CFG_FILE"
-	fi
-	echo "Installed ${INSTALLED_MODE} agent to ${INSTALL_BIN} (config: ${CFG_FILE}); skipped service exec."
+	run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
+	echo "Installed lite agent to ${INSTALL_BIN} (config: ${CFG_FILE}); skipped service exec."
 	exit 0
 fi
 
-IS_LITE=0
-[ "$INSTALLED_MODE" = "lite" ] && IS_LITE=1
-
-save_agent_config() {
-	if [ "$IS_LITE" -eq 1 ]; then
-		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
-	else
-		write_config_env "$CFG_FILE"
-	fi
-}
-
-# Unified service setup across OpenWrt, Linux, macOS (both Rust daemon/agent and lite shell)
+# Lite shell fallback service setup
 case "$OS" in
 	openwrt)
 		mkdir -p "$CFG_DIR" 2>/dev/null || true
@@ -1487,11 +1006,9 @@ case "$OS" in
 			if fetch_openwrt_init "${TMP_DIR}/cslite-init.$$"; then
 				chmod 0755 "${TMP_DIR}/cslite-init.$$"
 				mv "${TMP_DIR}/cslite-init.$$" "$INIT_DST"
-			else
-				echo "Warning: could not download OpenWrt init script; saving config only." >&2
 			fi
 		fi
-		if [ "$IS_LITE" -eq 1 ]; then
+		if [ -x "$INIT_DST" ]; then
 			set -- install --server "$SERVER" --key "$API_KEY"
 			[ -n "$DEVICE_NAME" ] && set -- "$@" --name "$DEVICE_NAME"
 			[ -n "$DEVICE_ID" ] && set -- "$@" --device-id "$DEVICE_ID"
@@ -1499,138 +1016,12 @@ case "$OS" in
 			[ -n "$HEARTBEAT_INTERVAL" ] && set -- "$@" --heartbeat "$HEARTBEAT_INTERVAL"
 			CSLITE_CONFIG_DIR="$CFG_DIR" "$SH_BIN" "$INSTALL_BIN" "$@"
 		else
-			write_config_env "$CFG_FILE"
-			if [ -x "$INIT_DST" ]; then
-				"$INIT_DST" enable >/dev/null 2>&1 || true
-				"$INIT_DST" restart || "$INIT_DST" start
-				echo "Installed and started OpenWrt service cslite-agent (${SERVICE_BIN})"
-			fi
-		fi
-		if [ ! -x "$INIT_DST" ]; then
-			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
+			run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
+			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" 1 "$SH_BIN"
 		fi
 		;;
-
-	linux)
-		save_agent_config
-		if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-			if [ "$USER_MODE" -eq 1 ]; then
-				UNIT_PATH="${XDG_CONFIG_HOME:-${HOME:-$TMP_DIR}/.config}/systemd/user/cslite-agent.service"
-				AFTER_LINE="default.target"
-				WANTS_LINE=""
-				WANTED_BY="default.target"
-			else
-				UNIT_PATH="/etc/systemd/system/cslite-agent.service"
-				AFTER_LINE="network-online.target"
-				WANTS_LINE="Wants=network-online.target"
-				WANTED_BY="multi-user.target"
-			fi
-			mkdir -p "$(path_dir "$UNIT_PATH")"
-			EXEC_LINE="${SERVICE_BIN} run --config ${CFG_FILE}"
-			[ "$USER_MODE" -eq 1 ] && [ "$IS_LITE" -eq 0 ] && EXEC_LINE="${EXEC_LINE} --user"
-			cat > "${UNIT_PATH}.tmp.$$" <<EOF
-[Unit]
-Description=Cslite Lightweight Agent
-After=${AFTER_LINE}
-${WANTS_LINE}
-
-[Service]
-Type=simple
-Environment=CSLITE_CONFIG_DIR=${CFG_DIR}
-ExecStart=${EXEC_LINE}
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=${WANTED_BY}
-EOF
-			mv "${UNIT_PATH}.tmp.$$" "$UNIT_PATH"
-			if [ "$USER_MODE" -eq 1 ]; then
-				if systemctl --user daemon-reload && systemctl --user enable cslite-agent && systemctl --user restart cslite-agent; then
-					echo "Installed and started user systemd service cslite-agent (${SERVICE_BIN})"
-					exit 0
-				fi
-				echo "systemd --user unavailable; falling back to background process..."
-				start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
-			else
-				systemctl daemon-reload
-				systemctl enable cslite-agent
-				systemctl restart cslite-agent
-				echo "Installed and started systemd service cslite-agent (${SERVICE_BIN})"
-			fi
-		elif is_openrc && [ "$USER_MODE" -eq 0 ]; then
-			install_openrc_service "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
-		else
-			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
-		fi
-		;;
-
-	macos)
-		save_agent_config
-		LABEL="com.cslite.agent"
-		if [ "$USER_MODE" -eq 1 ]; then
-			PLIST_PATH="${HOME:-$TMP_DIR}/Library/LaunchAgents/${LABEL}.plist"
-			LOG_PATH="${HOME:-$TMP_DIR}/Library/Logs/cslite-agent.log"
-			DOMAIN="gui/$(current_uid)"
-		else
-			PLIST_PATH="/Library/LaunchDaemons/${LABEL}.plist"
-			LOG_PATH="/Library/Logs/cslite-agent.log"
-			DOMAIN="system"
-		fi
-		if ! command -v launchctl >/dev/null 2>&1 ||
-			! mkdir -p "$(path_dir "$PLIST_PATH")" "$(path_dir "$LOG_PATH")" 2>/dev/null ||
-			! is_writable_dir "$(path_dir "$PLIST_PATH")"; then
-			echo "macOS launchd paths are unavailable or read-only (Recovery mode); starting background agent..."
-			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
-			exit 0
-		fi
-		SH_ARG_XML=""
-		[ "$IS_LITE" -eq 1 ] && SH_ARG_XML="		<string>$(xml_escape "$SH_BIN")</string>
-"
-		USER_ARG_XML=""
-		[ "$IS_LITE" -eq 0 ] && [ "$USER_MODE" -eq 1 ] && USER_ARG_XML="		<string>--user</string>
-"
-		cat > "${PLIST_PATH}.tmp.$$" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>${LABEL}</string>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>CSLITE_CONFIG_DIR</key>
-		<string>$(xml_escape "$CFG_DIR")</string>
-		<key>PATH</key>
-		<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-	</dict>
-	<key>ProgramArguments</key>
-	<array>
-${SH_ARG_XML}		<string>$(xml_escape "$SERVICE_BIN")</string>
-		<string>run</string>
-		<string>--config</string>
-		<string>$(xml_escape "$CFG_FILE")</string>
-${USER_ARG_XML}	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<true/>
-	<key>StandardOutPath</key>
-	<string>$(xml_escape "$LOG_PATH")</string>
-	<key>StandardErrorPath</key>
-	<string>$(xml_escape "$LOG_PATH")</string>
-</dict>
-</plist>
-EOF
-		mv "${PLIST_PATH}.tmp.$$" "$PLIST_PATH"
-		launchctl bootout "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || true
-		if launchctl bootstrap "$DOMAIN" "$PLIST_PATH" 2>/dev/null || launchctl load -w "$PLIST_PATH" 2>/dev/null; then
-			launchctl kickstart -k "${DOMAIN}/${LABEL}" >/dev/null 2>&1 || true
-			echo "Installed and started launchd service ${LABEL} (${SERVICE_BIN})"
-		else
-			rm -f "$PLIST_PATH"
-			echo "launchd bootstrap unavailable; starting background agent..."
-			start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" "$IS_LITE" "$SH_BIN"
-		fi
+	*)
+		run_lite_save_config "$INSTALL_BIN" "$CFG_DIR" "$SH_BIN"
+		start_nohup_fallback "$SERVICE_BIN" "$CFG_DIR" "$CFG_FILE" 1 "$SH_BIN"
 		;;
 esac

@@ -151,7 +151,7 @@ impl MetricsCollector {
             m.memory_total = total;
             m.memory_percent = pct;
         }
-        let (disk_pct, disk_total) = read_disk_usage("/");
+        let (disk_pct, disk_total) = read_preferred_disk_usage();
         m.disk_usage = disk_pct;
         m.disk_total = disk_total;
         if let Ok(raw) = fs::read_to_string("/proc/loadavg") {
@@ -286,6 +286,16 @@ pub fn parse_proc_loadavg(content: &str) -> String {
 pub fn parse_proc_uptime(content: &str) -> u64 {
     let first = content.split_whitespace().next().unwrap_or("0");
     first.parse::<f64>().map(|v| v.max(0.0) as u64).unwrap_or(0)
+}
+
+fn read_preferred_disk_usage() -> (f64, u64) {
+    if std::path::Path::new("/overlay").is_dir() {
+        let (pct, total) = read_disk_usage("/overlay");
+        if total > 0 {
+            return (pct, total);
+        }
+    }
+    read_disk_usage("/")
 }
 
 fn read_disk_usage(path: &str) -> (f64, u64) {

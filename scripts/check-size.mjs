@@ -61,7 +61,7 @@ function listTrackedAndUntrackedFiles(rootDir) {
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean)
-    .filter((f) => /\.(ts|go|sh|ps1|mjs)$/.test(f))
+    .filter((f) => /\.(ts|vue|go|sh|ps1|mjs)$/.test(f))
     .filter((f) => !/(^|\/)(dist|node_modules|\.oil-ui)\//.test(f))
     .filter((f) => !ASSEMBLED_OR_GENERATED.has(f));
 }
@@ -85,17 +85,19 @@ function main() {
     const lines = countLines(abs);
     const isScript = /\.(sh|ps1|mjs)$/.test(rel);
     const isTest = /(_test\.go|\.test\.ts)$/.test(rel);
+    const isVue = /\.vue$/.test(rel);
 
     if (isScript) {
       if (!isAgentRuntimeScript(rel) && lines > 500) {
         violations.push({ file: rel, lines, limit: 500, kind: 'script' });
       }
     } else if (!isTest) {
-      const hardLimit = opts.strict ? 600 : 800;
+      const hardLimit = isVue ? (opts.strict ? 950 : 1200) : (opts.strict ? 600 : 800);
+      const warnLimit = isVue ? 850 : 500;
       if (lines > hardLimit) {
-        violations.push({ file: rel, lines, limit: hardLimit, kind: 'source' });
-      } else if (lines > 500) {
-        warnings.push({ file: rel, lines, limit: 500, kind: 'source' });
+        violations.push({ file: rel, lines, limit: hardLimit, kind: isVue ? 'vue' : 'source' });
+      } else if (lines > warnLimit) {
+        warnings.push({ file: rel, lines, limit: warnLimit, kind: isVue ? 'vue' : 'source' });
       }
     } else if (lines > 900) {
       warnings.push({ file: rel, lines, limit: 900, kind: 'test' });

@@ -32,6 +32,7 @@ pub struct Config {
     pub log_path: PathBuf,
     pub explicit_poll: bool,
     pub explicit_heartbeat: bool,
+    pub user_mode: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -187,6 +188,7 @@ pub fn load_config(ov: &CliOverrides) -> Result<Config, String> {
         log_path: paths.log_file.clone(),
         explicit_poll: false,
         explicit_heartbeat: false,
+        user_mode: ov.user_mode,
     };
 
     if paths.config_file.exists() {
@@ -404,7 +406,7 @@ pub fn load_state(path: &Path) -> Result<AgentState, String> {
             match k {
                 "CSLITE_AGENT_ID" | "AGENT_ID" | "agent_id" => agent_id = v,
                 "CSLITE_DEVICE_ID" | "DEVICE_ID" | "device_id" => device_id = v,
-                "CSLITE_SERVER_URL" | "SERVER_URL" | "server_url" | "CSLITE_SERVER" | "server" => {
+                "CSLITE_SERVER_URL" | "SERVER_URL" | "server_url" | "CSLITE_REGISTERED_SERVER" | "CSLITE_SERVER" | "server" => {
                     server_url = v;
                 }
                 _ => {}
@@ -438,6 +440,62 @@ pub fn clear_state(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("remove {}: {e}", path.display())),
     }
+}
+
+/// Upserts `CSLITE_AGENT_ID`, `CSLITE_DEVICE_ID`, and `CSLITE_REGISTERED_SERVER`
+/// directly inside `config.env`, preserving all existing settings and comments.
+pub fn upsert_config_identity(
+    config_path: &Path,
+    agent_id: &str,
+    device_id: &str,
+    registered_server: &str,
+) -> Result<(), String> {
+    if config_path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let existing = fs::read_to_string(config_path).unwrap_or_default();
+    let mut lines: Vec<String> = Vec::new();
+    for line in existing.lines() {
+        if let Some((k, _)) = parse_kv_line(line) {
+            if matches!(
+                k,
+                "CSLITE_AGENT_ID" | "AGENT_ID" | "agent_id" | "CSLITE_DEVICE_ID" | "DEVICE_ID" | "device_id" | "CSLITE_REGISTERED_SERVER"
+            ) {
+                continue;
+            }
+        }
+        lines.push(line.to_string());
+    }
+    let mut buf = lines.join("\n");
+    if !buf.is_empty() && !buf.ends_with('\n') {
+        buf.push('\n');
+    }
+    push_env_line(&mut buf, "CSLITE_DEVICE_ID", device_id);
+    push_env_line(&mut buf, "CSLITE_AGENT_ID", agent_id);
+    push_env_line(&mut buf, "CSLITE_REGISTERED_SERVER", registered_server);
+    write_atomic_file(config_path, buf.as_bytes(), 0o600)
+}
+
+/// Clears persisted registration identity from `config.env` prior to re-registration.
+pub fn clear_config_identity(config_path: &Path) -> Result<(), String> {
+    if config_path.as_os_str().is_empty() || !config_path.exists() {
+        return Ok(());
+    }
+    let existing = fs::read_to_string(config_path).unwrap_or_default();
+    let mut lines: Vec<String> = Vec::new();
+    for line in existing.lines() {
+        if let Some((k, _)) = parse_kv_line(line) {
+            if matches!(k, "CSLITE_AGENT_ID" | "AGENT_ID" | "agent_id" | "CSLITE_REGISTERED_SERVER") {
+                continue;
+            }
+        }
+        lines.push(line.to_string());
+    }
+    let mut buf = lines.join("\n");
+    if !buf.is_empty() && !buf.ends_with('\n') {
+        buf.push('\n');
+    }
+    write_atomic_file(config_path, buf.as_bytes(), 0o600)
 }
 
 pub fn write_atomic_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {

@@ -101,10 +101,6 @@ env_quote() {
 	esac
 }
 
-xml_escape() {
-	printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
-}
-
 write_config_env() {
 	cfg_file="$1"
 	p_int="${POLL_INTERVAL:-5}"
@@ -187,12 +183,7 @@ fetch_lite_script() {
 		rm -f "$dest"
 	fi
 
-	raw_lite="https://raw.githubusercontent.com/${REPO_DEFAULT}/main/agent/openwrt/cslite-agent-lite.sh"
-	if fetch_file "$raw_lite" "$dest" "$DL_TOOL" 2>/dev/null && verify_shell_script "$dest"; then
-		return 0
-	fi
-	rm -f "$dest"
-	echo "Error: failed to download valid cslite-agent-lite.sh from ${server_lite} or fallback sources." >&2
+	echo "Error: failed to download valid cslite-agent-lite.sh from ${server_lite}." >&2
 	exit 1
 }
 
@@ -217,11 +208,6 @@ fetch_openwrt_init() {
 		rm -f "$dest"
 	fi
 
-	raw_init="https://raw.githubusercontent.com/${REPO_DEFAULT}/main/agent/openwrt/cslite-agent.init"
-	if fetch_file "$raw_init" "$dest" "$DL_TOOL" 2>/dev/null && verify_shell_script "$dest"; then
-		return 0
-	fi
-	rm -f "$dest"
 	return 1
 }
 

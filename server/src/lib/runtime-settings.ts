@@ -1,3 +1,4 @@
+import type { ReleaseStorageConfigDTO, ReleaseStorageProvider } from '../../../shared/types';
 import type { AppConfig } from '../config';
 import type { SqlDriver } from '../db/driver';
 import {
@@ -5,6 +6,7 @@ import {
   MAX_LOG_RETENTION_DAYS,
   normalizeRetentionDays,
 } from './cleanup';
+import type { StoredReleaseStorageSettings } from './oss-providers';
 import { normalizeTimeZone } from './timezone';
 
 export type SettingSource = 'setting' | 'env' | 'default';
@@ -47,6 +49,96 @@ export interface ResolvedRuntimeConfig {
   logRetentionSource: SettingSource;
   envLogRetentionDays: number | null;
   lastCleanupAt: string | null;
+
+  releaseStorage: StoredReleaseStorageSettings;
+}
+
+const VALID_STORAGE_PROVIDERS = new Set<ReleaseStorageProvider>([
+  'r2',
+  'tencent_cos',
+  'aliyun_oss',
+  's3',
+  'github',
+]);
+
+export const DEFAULT_RELEASE_MAX_VERSIONS = 5;
+
+export function defaultReleaseStorageSettings(config?: AppConfig): StoredReleaseStorageSettings {
+  return {
+    provider: 'r2',
+    bucket: '',
+    region: '',
+    endpoint: '',
+    custom_host: '',
+    scheme: 'auto',
+    prefix: 'releases',
+    path_style: false,
+    direct_redirect: false,
+    access_key: '',
+    secret_key: '',
+    max_versions: DEFAULT_RELEASE_MAX_VERSIONS,
+    rate_limit_key_hourly: config?.downloadPerKeyHourly ?? 10,
+    rate_limit_global_daily: config?.downloadGlobalDaily ?? 500,
+  };
+}
+
+export function parseReleaseStorageSettings(
+  raw: string,
+  config?: AppConfig,
+): StoredReleaseStorageSettings {
+  const base = defaultReleaseStorageSettings(config);
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    if (!obj || typeof obj !== 'object') return base;
+    const provider =
+      typeof obj.provider === 'string' && VALID_STORAGE_PROVIDERS.has(obj.provider as ReleaseStorageProvider)
+        ? (obj.provider as ReleaseStorageProvider)
+        : 'r2';
+    const maxVersions = normalizeIntRange(obj.max_versions, 0, 100);
+    const keyHourly = normalizeIntRange(obj.rate_limit_key_hourly, 0, 10000);
+    const globalDaily = normalizeIntRange(obj.rate_limit_global_daily, 0, 100000);
+    return {
+      provider,
+      bucket: typeof obj.bucket === 'string' ? obj.bucket.trim() : '',
+      region: typeof obj.region === 'string' ? obj.region.trim() : '',
+      endpoint: typeof obj.endpoint === 'string' ? obj.endpoint.trim() : '',
+      custom_host: typeof obj.custom_host === 'string' ? obj.custom_host.trim() : '',
+      scheme: obj.scheme === 'http' || obj.scheme === 'https' ? obj.scheme : 'auto',
+      prefix: typeof obj.prefix === 'string' ? obj.prefix.trim() : 'releases',
+      path_style: obj.path_style === true,
+      direct_redirect: obj.direct_redirect === true,
+      access_key: typeof obj.access_key === 'string' ? obj.access_key.trim() : '',
+      secret_key: typeof obj.secret_key === 'string' ? obj.secret_key.trim() : '',
+      max_versions: maxVersions ?? base.max_versions,
+      rate_limit_key_hourly: keyHourly ?? base.rate_limit_key_hourly,
+      rate_limit_global_daily: globalDaily ?? base.rate_limit_global_daily,
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function toReleaseStorageDTO(
+  cfg: StoredReleaseStorageSettings,
+  r2Bound: boolean,
+): ReleaseStorageConfigDTO {
+  return {
+    provider: cfg.provider,
+    bucket: cfg.bucket,
+    region: cfg.region,
+    endpoint: cfg.endpoint,
+    custom_host: cfg.custom_host,
+    scheme: cfg.scheme,
+    prefix: cfg.prefix,
+    path_style: cfg.path_style,
+    direct_redirect: cfg.direct_redirect,
+    access_key: cfg.access_key,
+    secret_key_configured: Boolean(cfg.secret_key),
+    max_versions: cfg.max_versions,
+    rate_limit_key_hourly: cfg.rate_limit_key_hourly,
+    rate_limit_global_daily: cfg.rate_limit_global_daily,
+    r2_bound: r2Bound,
+  };
 }
 
 export function normalizeIntRange(val: unknown, min: number, max: number): number | null {
@@ -123,10 +215,11 @@ export async function resolveRuntimeConfig(
   let setTz: string | null = null;
   let setRet: number | null = null;
   let lastCleanupAt: string | null = null;
+  let releaseStorage = defaultReleaseStorageSettings(config);
 
   try {
     const rows = await driver.all<{ key_name: string; value: string }>(
-      "SELECT key_name, value FROM system_settings WHERE key_name IN ('allow_registration', 'auto_upgrade', 'github_token', 'heartbeat_interval', 'poll_interval', 'timezone', 'log_retention_days', 'log_cleanup_last_run')",
+      "SELECT key_name, value FROM system_settings WHERE key_name IN ('allow_registration', 'auto_upgrade', 'github_token', 'heartbeat_interval', 'poll_interval', 'timezone', 'log_retention_days', 'log_cleanup_last_run', 'release_storage')",
     );
     for (const r of rows) {
       if (r.key_name === 'allow_registration') {
@@ -145,6 +238,8 @@ export async function resolveRuntimeConfig(
         setRet = normalizeRetentionDays(r.value);
       } else if (r.key_name === 'log_cleanup_last_run' && r.value.trim()) {
         lastCleanupAt = r.value.trim();
+      } else if (r.key_name === 'release_storage' && r.value.trim()) {
+        releaseStorage = parseReleaseStorageSettings(r.value, config);
       }
     }
   } catch {
@@ -220,5 +315,6 @@ export async function resolveRuntimeConfig(
     logRetentionSource,
     envLogRetentionDays: envRet,
     lastCleanupAt,
+    releaseStorage,
   };
 }

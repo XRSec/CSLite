@@ -322,7 +322,9 @@ export function substituteInstallTokens(
 
 /** Build 3-family auto-detect install commands for UNIX (Linux/OpenWrt/macOS), Windows, and Android. */
 export function buildInstallCommands(input: InstallCommandInput): Record<InstallTabId, string> {
-  const { deviceId, origin, apiKey, serverCommands } = input;
+  const { deviceId, apiKey, serverCommands } = input;
+  const origin = input.origin.replace(/^https:\/\//i, 'http://');
+  const hostOrigin = origin.replace(/^https?:\/\//i, '');
   const srv = serverCommands ?? {};
   const sub = (raw?: string): string | null =>
     raw ? substituteInstallTokens(raw, origin, apiKey) : null;
@@ -331,21 +333,21 @@ export function buildInstallCommands(input: InstallCommandInput): Record<Install
     unix:
       sub(srv.unix) ??
       substituteInstallTokens(
-        `curl -fsSL ${origin}/i | sh -s -- YOUR_API_KEY ${deviceId}`,
+        `curl ${hostOrigin}/i | sh -s -- YOUR_API_KEY ${deviceId}`,
         origin,
         apiKey,
       ),
     windows:
       sub(srv.windows) ??
       substituteInstallTokens(
-        `$k="YOUR_API_KEY";$d="${deviceId}";irm ${origin}/i.ps1|iex`,
+        `$k="YOUR_API_KEY";$d="${deviceId}";irm ${hostOrigin}/i.ps1|iex`,
         origin,
         apiKey,
       ),
     android:
       sub(srv.android) ??
       substituteInstallTokens(
-        `curl -fsSL ${origin}/ia | sh -s -- YOUR_API_KEY ${deviceId}`,
+        `curl ${hostOrigin}/ia | sh -s -- YOUR_API_KEY ${deviceId}`,
         origin,
         apiKey,
       ),
@@ -364,16 +366,17 @@ export function buildNoCurlInstallCommands(
   deviceId: string,
   apiKey?: string,
 ): NoCurlInstallCommand[] {
+  const hostOrigin = origin.replace(/^https?:\/\//i, '');
   if (tab === 'windows') return [];
   const key = (apiKey ?? '').trim() || 'YOUR_API_KEY';
   const route = tab === 'android' ? 'ia' : 'i';
   const list: NoCurlInstallCommand[] = [
-    { tool: 'wget', command: `wget -qO- ${origin}/${route} | sh -s -- ${key} ${deviceId}` },
+    { tool: 'wget', command: `wget -qO- ${hostOrigin}/${route} | sh -s -- ${key} ${deviceId}` },
   ];
   if (tab === 'unix') {
     list.push({
       tool: 'uclient-fetch',
-      command: `uclient-fetch -qO- ${origin}/${route} | sh -s -- ${key} ${deviceId}`,
+      command: `uclient-fetch -qO- ${hostOrigin}/${route} | sh -s -- ${key} ${deviceId}`,
     });
   }
   return list;

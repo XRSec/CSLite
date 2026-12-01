@@ -1,8 +1,9 @@
 import type { CreateDeviceResponse, DeviceAuthCodeResponse, PlatformType } from '../../../shared/types';
 import { api, ApiError } from '../api';
+import { isSessionCurrent, sessionEpoch } from '../composables/useSession';
 import { icons } from '../icons';
-import { navigate } from '../router';
-import { copyText, openModal, registerCleanup, toast } from '../state';
+import { navigate, routeState } from '../router';
+import { copyText, openModal, registerCleanup, state, toast } from '../state';
 import {
   buildInstallCommands,
   buildNoCurlInstallCommands,
@@ -72,7 +73,12 @@ export async function computeTotp6Local(secretHex: string, step: number): Promis
 }
 
 export async function showInstallModal(params: InstallModalParams): Promise<void> {
-  const origin = window.location.origin;
+  const origin = window.location.origin.replace(/^https:\/\//i, 'http://');
+  const epoch = sessionEpoch.value;
+  const uid = state.user?.id;
+  const entryPath = routeState.path;
+  let closed = false;
+  const isAlive = () => isSessionCurrent(epoch, uid) && !closed;
 
   const pk = platformMeta(params.platform).key;
   let activeTab: InstallTabId = pk === 'windows' ? 'windows' : pk === 'android' ? 'android' : 'unix';
@@ -92,24 +98,27 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
   const waitMsg = '待连接探针';
   let footStatus = waitMsg;
 
-  const resolveDeviceKey = async (rotate = false): Promise<void> => {
+  const resolveDeviceKey = async (rotate = false, keepRotating = false): Promise<void> => {
     autoKeyError = '';
     if (!rotate && activeKey) return;
-    rotating = rotate;
+    if (rotate) rotating = true;
     try {
       const dk = await api.getDeviceDeployKey(params.deviceId, rotate ? { rotate: true } : {});
+      if (!isAlive()) return;
       activeKey = dk.api_key;
       activeKeyPrefix = dk.key_prefix?.trim() || (activeKey ? `${activeKey.slice(0, 12)}...` : '');
       currentServerCommands = dk.install_commands;
     } catch (err) {
+      if (!isAlive()) return;
       if (!rotate) activeKey = '';
       autoKeyError = err instanceof ApiError ? err.message : '自动获取部署密钥失败，请重试';
     } finally {
-      if (rotate) rotating = false;
+      if (rotate && !keepRotating) rotating = false;
     }
   };
 
   await resolveDeviceKey();
+  if (!isAlive() || routeState.path !== entryPath) return;
 
   const noCurlCmds = () => buildNoCurlInstallCommands(activeTab, origin, params.deviceId, activeKey);
 
@@ -128,7 +137,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
   };
 
   const getSshPushCmd = (): string =>
-    `curl -fsSL ${origin}/i | ssh root@router 'sh -s -- ${activeKey.trim() || 'YOUR_API_KEY'} ${params.deviceId}'`;
+    `curl ${window.location.host}/i | ssh root@router 'sh -s -- ${activeKey.trim() || 'YOUR_API_KEY'} ${params.deviceId}'`;
 
   const detectorBarHtml = () =>
     hRow(
@@ -145,8 +154,8 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
   const renderInner = () => {
     const activeMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0];
     const altCmds = noCurlCmds();
-    const shortCurl = `curl -L ${window.location.host}/i | sh`;
-    const interactiveCurl = `curl -fsSL ${origin}/i | sh`;
+    const shortCurl = `curl ${window.location.host}/i | sh`;
+    const interactiveCurl = `curl ${window.location.host}/i | sh`;
     const authValidSec =
       authCode?.valid_for_seconds ??
       (60 - (Math.floor(Date.now() / 1000) % 60) || 60);
@@ -212,9 +221,9 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
     footerHtml: hRb(`<span id="inst-foot-status" class="txs mut">${esc(footStatus)}</span>${hRow(`${btn('进入主机管理', 'data-enter-host-ft', 'bsm ba')}${btn('完成', 'data-modal-done', 'bsm bg')}`)}`, 'flex-1 wrap gxs'),
     onMount(panel, close) {
       const wrap = panel.querySelector('#inst-modal-wrap') as HTMLElement;
-      let closed = false;
       let authCodeTimer: number | null = null;
       let lastSyncedStep = -1;
+      let authCodeSeq = 0;
       const stopAuthTimer = () => {
         if (authCodeTimer !== null) {
           window.clearTimeout(authCodeTimer);
@@ -226,6 +235,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
         stopAuthTimer();
       });
       const enterHost = () => {
+        if (!isAlive()) return;
         unreg();
         close();
         navigate(`/devices/${encodeURIComponent(params.deviceId)}`);
@@ -258,11 +268,11 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
 
       const startAuthTimer = () => {
         stopAuthTimer();
-        if (!authCode?.enabled || closed) return;
+        if (!authCode?.enabled || !isAlive()) return;
         const scheduleNext = () => {
           authCodeTimer = window.setTimeout(() => {
             authCodeTimer = null;
-            if (closed || !authCode?.enabled) return;
+            if (!isAlive() || !authCode?.enabled) return;
             const expMs = authCode.expires_at ? Date.parse(authCode.expires_at) : 0;
             if (expMs > 0 && Date.now() >= expMs) {
               void loadAuthCode();
@@ -277,14 +287,16 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
             if (curStep !== lastSyncedStep) {
               lastSyncedStep = curStep;
               if (authCode.totp_secret) {
-                void computeTotp6Local(authCode.totp_secret, curStep).then((nextCode) => {
-                  if (closed || !authCode?.enabled) return;
+                const secret = authCode.totp_secret;
+                void computeTotp6Local(secret, curStep).then((nextCode) => {
+                  if (!isAlive() || !authCode?.enabled) return;
+                  if (curStep !== lastSyncedStep || authCode.totp_secret !== secret) return;
                   if (!nextCode) {
                     void loadAuthCode();
                     return;
                   }
                   authCode.code = nextCode;
-                  authCode.curl_command = `curl -fsSL ${origin}/i | sh`;
+                  authCode.curl_command = `curl ${window.location.host}/i | sh`;
                   const codeEl = wrap.querySelector('#inst-auth-code');
                   if (codeEl) codeEl.textContent = nextCode;
                 });
@@ -300,9 +312,10 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
       };
 
       const loadAuthCode = async () => {
+        const seq = ++authCodeSeq;
         try {
           const res = await api.getDeviceAuthCode(params.deviceId);
-          if (closed) return;
+          if (!isAlive() || seq !== authCodeSeq) return;
           authCode = res;
           lastSyncedStep = Math.floor(Date.now() / ((res.step_seconds || 60) * 1000));
           if (res.enabled) {
@@ -316,15 +329,17 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
         }
       };
 
+      let pollOnlineInflight = false;
       const pollOnline = async (manual = false) => {
-        if (closed || detectedOnline || checkingOnline) return;
+        if (!isAlive() || detectedOnline || pollOnlineInflight) return;
+        pollOnlineInflight = true;
         if (manual) {
           checkingOnline = true;
           syncDetector();
         }
         try {
           const dev = await api.getDevice(params.deviceId);
-          if (closed) return;
+          if (!isAlive() || detectedOnline) return;
           checkingOnline = false;
           if (dev.status === 'online' || dev.status === 'busy') {
             detectedOnline = true;
@@ -335,12 +350,14 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
             if (manual) toast('暂未检测到上线', 'info');
           }
         } catch (err) {
-          if (closed) return;
+          if (!isAlive()) return;
           checkingOnline = false;
           if (manual) {
             syncDetector('检测失败，请重试');
             toast(err instanceof ApiError ? err.message : '检测失败', 'err');
           }
+        } finally {
+          pollOnlineInflight = false;
         }
       };
 
@@ -374,25 +391,34 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
           if (rotating) return;
           rotating = true;
           paint();
-          await resolveDeviceKey(true);
-          if (authCode?.enabled) {
-            await api.disableDeviceAuthCode(params.deviceId).catch(() => {});
+          const seq = ++authCodeSeq;
+          try {
+            await resolveDeviceKey(true, true);
+            if (!isAlive()) return;
+            if (authCode?.enabled) {
+              await api.disableDeviceAuthCode(params.deviceId).catch(() => {});
+              if (!isAlive()) return;
+            }
+            if (seq === authCodeSeq) {
+              authCode = null;
+              authCodeError = '';
+              stopAuthTimer();
+            }
+            confirmRotate = false;
+          } finally {
+            rotating = false;
           }
-          authCode = null;
-          authCodeError = '';
-          stopAuthTimer();
-          confirmRotate = false;
-          rotating = false;
-          if (closed) return;
+          if (!isAlive()) return;
           paint();
           if (!autoKeyError) toast('已轮换该主机专属密钥', 'ok');
         });
         on(wrap, '[data-retry-auto-key]', async (el) => {
+          if (rotating) return;
           const b = el as HTMLButtonElement;
           b.disabled = true;
           const wasRotate = Boolean(activeKey);
           await resolveDeviceKey(wasRotate);
-          if (closed) return;
+          if (!isAlive()) return;
           paint();
           if (wasRotate && !autoKeyError) toast('已轮换该主机专属密钥', 'ok');
         });
@@ -415,39 +441,43 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
         }
         on(wrap, '[data-enable-auth-code]', async () => {
           if (authCodeLoading) return;
+          const seq = ++authCodeSeq;
           authCodeLoading = true;
           authCodeError = '';
           paint();
           try {
             const res = await api.enableDeviceAuthCode(params.deviceId);
-            if (closed) return;
+            if (!isAlive() || seq !== authCodeSeq) return;
             authCode = res;
             lastSyncedStep = Math.floor(Date.now() / ((res.step_seconds || 60) * 1000));
             startAuthTimer();
             toast('已开启 6 位动态授权码（每分钟轮换）', 'ok');
           } catch (err) {
+            if (!isAlive() || seq !== authCodeSeq) return;
             authCodeError = err instanceof ApiError ? err.message : '开启授权码失败';
           } finally {
             authCodeLoading = false;
-            if (!closed) paint();
+            if (isAlive()) paint();
           }
         });
         on(wrap, '[data-disable-auth-code]', async () => {
           if (authCodeLoading) return;
+          const seq = ++authCodeSeq;
           authCodeLoading = true;
           paint();
           try {
             await api.disableDeviceAuthCode(params.deviceId);
-            if (closed) return;
+            if (!isAlive() || seq !== authCodeSeq) return;
             authCode = { enabled: false, step_seconds: 60, max_uses: 5, remaining_uses: 0 };
             authCodeError = '';
             stopAuthTimer();
             toast('已关闭授权码接入', 'info');
           } catch (err) {
+            if (!isAlive() || seq !== authCodeSeq) return;
             authCodeError = err instanceof ApiError ? err.message : '关闭授权码失败';
           } finally {
             authCodeLoading = false;
-            if (!closed) paint();
+            if (isAlive()) paint();
           }
         });
       };

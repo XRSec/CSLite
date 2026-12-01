@@ -52,13 +52,13 @@ describe("Cslite API — Devices, Installers & Multi-Group", () => {
     ]);
     expect(preDev.body.data.install_command).toBe(preDev.body.data.install_commands.unix);
     expect(preDev.body.data.install_commands.unix).toBe(
-      `curl -fsSL http://localhost/i | sh -s -- ${preDev.body.data.api_key} ${preDev.body.data.id}`,
+      `curl localhost/i | sh -s -- ${preDev.body.data.api_key} ${preDev.body.data.id}`,
     );
     expect(preDev.body.data.install_commands.windows).toBe(
-      `$k="${preDev.body.data.api_key}";$d="${preDev.body.data.id}";irm http://localhost/i.ps1|iex`,
+      `$k="${preDev.body.data.api_key}";$d="${preDev.body.data.id}";irm localhost/i.ps1|iex`,
     );
     expect(preDev.body.data.install_commands.android).toBe(
-      `curl -fsSL http://localhost/ia | sh -s -- ${preDev.body.data.api_key} ${preDev.body.data.id}`,
+      `curl localhost/ia | sh -s -- ${preDev.body.data.api_key} ${preDev.body.data.id}`,
     );
     for (const cmd of Object.values(preDev.body.data.install_commands)) {
       expect(cmd).not.toContain('(');
@@ -335,7 +335,7 @@ describe("Cslite API — Devices, Installers & Multi-Group", () => {
       const res = await app.request(`https://ctrl.example.com${shortRoute}`);
       expect(res.status).toBe(200);
       const txt = await res.text();
-      expect(txt).toContain('https://ctrl.example.com');
+      expect(txt).toContain('http://ctrl.example.com');
       expect(txt).not.toContain('__CSLITE_DEFAULT_SERVER__');
     }
 
@@ -382,7 +382,7 @@ describe("Cslite API — Devices, Installers & Multi-Group", () => {
     ]);
     expect(unixDev.body.data.install_command).toBe(unixDev.body.data.install_commands.unix);
     expect(unixDev.body.data.install_command).toBe(
-      `curl -fsSL https://ctrl.example.com/i | sh -s -- ${unixDev.body.data.api_key} ${unixDev.body.data.id}`,
+      `curl ctrl.example.com/i | sh -s -- ${unixDev.body.data.api_key} ${unixDev.body.data.id}`,
     );
 
     const winDev = await reqJson<{
@@ -399,7 +399,7 @@ describe("Cslite API — Devices, Installers & Multi-Group", () => {
     expect(winDev.body.data.api_key).toMatch(/^ak_dev_[0-9a-f]{40}$/);
     expect(winDev.body.data.install_command).toBe(winDev.body.data.install_commands.windows);
     expect(winDev.body.data.install_command).toBe(
-      `$k="${winDev.body.data.api_key}";$d="${winDev.body.data.id}";irm https://ctrl.example.com/i.ps1|iex`,
+      `$k="${winDev.body.data.api_key}";$d="${winDev.body.data.id}";irm ctrl.example.com/i.ps1|iex`,
     );
 
     const androidDev = await reqJson<{
@@ -416,7 +416,7 @@ describe("Cslite API — Devices, Installers & Multi-Group", () => {
     expect(androidDev.body.data.api_key).toMatch(/^ak_dev_[0-9a-f]{40}$/);
     expect(androidDev.body.data.install_command).toBe(androidDev.body.data.install_commands.android);
     expect(androidDev.body.data.install_command).toBe(
-      `curl -fsSL https://ctrl.example.com/ia | sh -s -- ${androidDev.body.data.api_key} ${androidDev.body.data.id}`,
+      `curl ctrl.example.com/ia | sh -s -- ${androidDev.body.data.api_key} ${androidDev.body.data.id}`,
     );
 
     // Pre-created 'unix' device keeps pre-created name when agent omits name, updates platform/arch/os_version/hostname

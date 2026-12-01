@@ -594,7 +594,45 @@ export interface SystemInfoDTO {
   log_retention_source?: 'setting' | 'env' | 'default';
   env_log_retention_days?: number | null;
   last_cleanup_at?: string | null;
+  release_storage?: ReleaseStorageConfigDTO;
   server_time: string;
+}
+
+export type ReleaseStorageProvider = 'r2' | 'tencent_cos' | 'aliyun_oss' | 's3' | 'github';
+
+export interface ReleaseStorageConfigDTO {
+  provider: ReleaseStorageProvider;
+  bucket: string;
+  region: string;
+  endpoint: string;
+  custom_host: string;
+  scheme: 'auto' | 'http' | 'https';
+  prefix: string;
+  path_style: boolean;
+  direct_redirect: boolean;
+  access_key: string;
+  secret_key_configured: boolean;
+  max_versions: number;
+  rate_limit_key_hourly: number;
+  rate_limit_global_daily: number;
+  r2_bound?: boolean;
+}
+
+export interface UpdateReleaseStorageRequest {
+  provider: ReleaseStorageProvider;
+  bucket?: string;
+  region?: string;
+  endpoint?: string;
+  custom_host?: string;
+  scheme?: 'auto' | 'http' | 'https';
+  prefix?: string;
+  path_style?: boolean;
+  direct_redirect?: boolean;
+  access_key?: string;
+  secret_key?: string;
+  max_versions?: number;
+  rate_limit_key_hourly?: number;
+  rate_limit_global_daily?: number;
 }
 
 export interface UpdateSystemSettingsRequest {
@@ -605,6 +643,7 @@ export interface UpdateSystemSettingsRequest {
   allow_registration?: boolean | null;
   auto_upgrade?: boolean | null;
   github_token?: string | null;
+  release_storage?: UpdateReleaseStorageRequest | null;
 }
 
 export interface SystemCleanupRequest {

@@ -46,8 +46,8 @@ import { writeAuditLog } from '../lib/reconcile';
 import {
   escapeLike,
   fail,
+  getAgentOrigin,
   getClientIp,
-  getRequestOrigin,
   ok,
   parsePagination,
   readJsonBody,
@@ -122,7 +122,7 @@ export function createDeviceRoutes(): Hono<AppEnv> {
       ...buildReplaceDeviceGroupsStmts(driver, devId, groupCheck.groupIds, nowIso),
     ]);
 
-    const origin = getRequestOrigin(c);
+    const origin = getAgentOrigin(c);
     const installCommands = buildInstallCommands(origin, devId, boundKey.rawKey);
     const installCommand = pickInstallCommand(platform, installCommands);
 
@@ -556,7 +556,7 @@ export function createDeviceRoutes(): Hono<AppEnv> {
 
     const body = await readJsonBody<Partial<DeviceDeployKeyRequest>>(c, config.maxPayloadBytes);
     const rotate = body.rotate === true;
-    const origin = getRequestOrigin(c);
+    const origin = getAgentOrigin(c);
     const resolved = await resolveOrCreateDeviceKey(
       driver,
       config,
@@ -600,7 +600,7 @@ export function createDeviceRoutes(): Hono<AppEnv> {
       return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
     }
 
-    return ok(c, await getDeviceAuthCode(driver, getRequestOrigin(c), row.id));
+    return ok(c, await getDeviceAuthCode(driver, getAgentOrigin(c), row.id));
   });
 
   router.post('/:id/auth-code', async (c) => {
@@ -620,7 +620,7 @@ export function createDeviceRoutes(): Hono<AppEnv> {
       return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
     }
 
-    const origin = getRequestOrigin(c);
+    const origin = getAgentOrigin(c);
     const resolved = await resolveOrCreateDeviceKey(driver, config, row, user, getClientIp(c), false);
     const res = await enableDeviceAuthCode(driver, config, {
       origin,
@@ -684,7 +684,7 @@ export function createDeviceRoutes(): Hono<AppEnv> {
       binUrl = candidate;
     }
 
-    const origin = getRequestOrigin(c);
+    const origin = getAgentOrigin(c);
     const nowIso = new Date().toISOString();
     await clearDeviceUpgradeSkips(driver, row.id, version);
     let releaseLookup: { found: boolean; digests?: Record<string, string> } = {

@@ -5,7 +5,7 @@ import type { AppEnv } from '../middleware/auth';
 import { enqueueDeviceUpgradeCommand } from './device-upgrade';
 import { fetchReleaseAssetDigests } from './github-release';
 import { writeDeviceLog } from './reconcile';
-import { getRequestOrigin } from './response';
+import { getAgentOrigin } from './response';
 import type { ResolvedRuntimeConfig } from './runtime-settings';
 
 const AUTO_UPGRADE_COOLDOWN_MS = 30 * 60 * 1000;
@@ -90,7 +90,7 @@ export async function maybeDispatchAutoUpgrade(
     return false;
   }
 
-  const origin = getRequestOrigin(c);
+  const origin = getAgentOrigin(c);
   const { commandId, executionId } = await enqueueDeviceUpgradeCommand({
     driver,
     origin,

@@ -5,6 +5,8 @@ use cslite_core::agent_core::{install_signal_handlers, should_stop, AgentRuntime
 use cslite_core::config::{load_config, mask_secret, CliOverrides, DEFAULT_VERSION};
 use cslite_core::exec::execute_command;
 use cslite_core::metrics::detect_platform;
+use cslite_core::service::{install_service, uninstall_service, InstallOptions};
+use cslite_core::upgrader::{upgrade_file_path, write_upgrade_request, UpgradeRequest};
 
 fn print_usage() {
     println!(
@@ -15,10 +17,13 @@ Usage:
 
 Commands:
   run       Run agent loop in foreground
+  install   Write config, register system service, and start agent
+  uninstall Stop and remove system service (--purge removes config/state)
+  upgrade   Queue self-upgrade (--url <url> [--version vX.Y.Z] [--sha256 <hex>] [--auto])
   status    Show resolved config/state paths and platform
   config    Show loaded configuration (config show [--reveal])
   exec      Execute a local command (--cmd \"...\" or positional)
-  version   Print version, platform, and TLS mode"
+  version   Print version, platform, and mode"
     );
 }
 
@@ -104,8 +109,7 @@ fn run() -> Result<(), String> {
     match subcmd {
         "version" => {
             let p = detect_platform();
-            let tls_mode = if cfg!(feature = "tls") { "tls" } else { "no-tls" };
-            println!("cslite-agent v{DEFAULT_VERSION} (rust, {}/{}, {tls_mode})", p.platform, p.arch);
+            println!("cslite-agent v{DEFAULT_VERSION} (rust, {}/{}, no-tls)", p.platform, p.arch);
             Ok(())
         }
         "help" => {
@@ -120,7 +124,6 @@ fn run() -> Result<(), String> {
             println!("Config Path: {}", cfg.config_path.display());
             println!("State Path:  {}", cfg.state_path.display());
             println!("Server:      {}", cfg.server);
-            println!("Managed By:  {}", env::var("CSLITE_MANAGED_BY_DAEMON").unwrap_or_else(|_| "standalone".into()));
             Ok(())
         }
         "config" => {
@@ -145,6 +148,63 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
+        "install" => {
+            let (ov, _, _) = parse_common_flags(rest)?;
+            install_service(&InstallOptions {
+                server: ov.server,
+                api_key: ov.api_key,
+                name: ov.name,
+                device_id: ov.device_id,
+                poll_interval: ov.poll_interval,
+                heartbeat_interval: ov.heartbeat_interval,
+                log_level: ov.log_level,
+                config_file: ov.config_file,
+                user_mode: ov.user_mode,
+            })
+        }
+        "uninstall" => {
+            let purge = rest.iter().any(|a| a == "--purge");
+            let filtered: Vec<String> = rest.iter().filter(|a| *a != "--purge").cloned().collect();
+            let (ov, _, _) = parse_common_flags(&filtered)?;
+            uninstall_service(&ov.config_file, ov.user_mode, purge)
+        }
+        "upgrade" => {
+            let mut upg_url = String::new();
+            let mut upg_ver = String::new();
+            let mut upg_sha = String::new();
+            let mut auto_flag = false;
+            let mut config_file = String::new();
+            let mut user_mode = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--url" => { i += 1; upg_url = rest.get(i).cloned().unwrap_or_default(); }
+                    "--version" => { i += 1; upg_ver = rest.get(i).cloned().unwrap_or_default(); }
+                    "--sha256" => { i += 1; upg_sha = rest.get(i).cloned().unwrap_or_default(); }
+                    "--config" | "-config" => { i += 1; config_file = rest.get(i).cloned().unwrap_or_default(); }
+                    "--auto" => auto_flag = true,
+                    "--user" => user_mode = true,
+                    other => return Err(format!("unknown option {other}")),
+                }
+                i += 1;
+            }
+            if upg_url.trim().is_empty() {
+                return Err("--url is required for upgrade".into());
+            }
+            let cfg = load_config(&CliOverrides { config_file, user_mode, ..Default::default() })?;
+            let upg_path = upgrade_file_path(&cfg);
+            write_upgrade_request(
+                &upg_path,
+                &UpgradeRequest {
+                    url: upg_url,
+                    version: upg_ver,
+                    sha256: upg_sha,
+                    auto: auto_flag,
+                },
+            )?;
+            println!("Queued upgrade request at {}", upg_path.display());
+            Ok(())
+        }
         "run" => {
             let (ov, once, _) = parse_common_flags(rest)?;
             let cfg = load_config(&ov)?;
@@ -158,7 +218,7 @@ fn run() -> Result<(), String> {
             }
             eprintln!(
                 "[cslite-agent] starting v{DEFAULT_VERSION} (rust, {}) server={} poll={}s heartbeat={}s",
-                if cfg!(feature = "tls") { "tls" } else { "no-tls" },
+                "no-tls",
                 cfg.server,
                 cfg.poll_interval,
                 cfg.heartbeat_interval

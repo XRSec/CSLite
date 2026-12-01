@@ -10,21 +10,25 @@
     "build": "npm run build:server",
     "dev": "npm run build:web && tsx watch server/src/entry-node.ts",
     "dev:worker": "npm run build:web && cd server && wrangler dev",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit && node scripts/typecheck-vue.mjs",
     "test": "npm run build:web && vitest run",
     "check:size": "node scripts/check-size.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.19",
     "hono": "^4.13.22",
-    "mysql2": "^3.24.6"
+    "mysql2": "^3.24.6",
+    "vue": "^3.5.46"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261125.1",
     "@types/node": "^26.6.11",
+    "@vitejs/plugin-vue": "^6.0.11",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.3.14"
   }
 }

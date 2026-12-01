@@ -22,10 +22,11 @@ export function buildInstallCommands(
   apiKey: string = 'YOUR_API_KEY',
 ): Record<string, string> {
   const resolvedKey = apiKey.trim() || 'YOUR_API_KEY';
+  const hostOrigin = origin.replace(/^https?:\/\//i, '');
   return {
-    unix: `curl -fsSL ${origin}/i | sh -s -- ${resolvedKey} ${deviceId}`,
-    windows: `$k="${resolvedKey}";$d="${deviceId}";irm ${origin}/i.ps1|iex`,
-    android: `curl -fsSL ${origin}/ia | sh -s -- ${resolvedKey} ${deviceId}`,
+    unix: `curl ${hostOrigin}/i | sh -s -- ${resolvedKey} ${deviceId}`,
+    windows: `$k="${resolvedKey}";$d="${deviceId}";irm ${hostOrigin}/i.ps1|iex`,
+    android: `curl ${hostOrigin}/ia | sh -s -- ${resolvedKey} ${deviceId}`,
   };
 }
 

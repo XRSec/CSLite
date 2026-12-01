@@ -6,7 +6,8 @@ import { ensureMigrated } from './db/migrate';
 import { renderAuthCodeErrorHtml, renderAuthCodeResultHtml } from './lib/auth-code-page';
 import { redeemAuthCode } from './lib/auth-codes';
 import { constantTimeEqual } from './lib/crypto';
-import { fail, getRequestOrigin, HttpApiError, ok } from './lib/response';
+import type { ReleaseObjectStore } from './lib/release-storage';
+import { fail, getAgentOrigin, getRequestOrigin, HttpApiError, ok } from './lib/response';
 import type { AppEnv } from './middleware/auth';
 import { createAgentRoutes } from './routes/agent';
 import { createAuthRoutes } from './routes/auth';
@@ -60,16 +61,58 @@ function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
   });
 }
 
+const AGENT_PLAIN_HTTP_EXACT = new Set([
+  '/health',
+  '/i',
+  '/install.sh',
+  '/u',
+  '/upgrade.sh',
+  '/i.ps1',
+  '/install.ps1',
+  '/u.ps1',
+  '/upgrade.ps1',
+  '/ia',
+  '/install-android.sh',
+  '/agent-lite.sh',
+  '/agent-lite.ps1',
+]);
+
+function isAgentPlainHttpPath(pathname: string): boolean {
+  if (AGENT_PLAIN_HTTP_EXACT.has(pathname)) return true;
+  if (pathname.startsWith('/api/agent/')) return true;
+  if (pathname.startsWith('/openwrt/')) return true;
+  if (/^\/t-\d{6}$/i.test(pathname)) return true;
+  return false;
+}
+
+function isPlainHttpRequest(c: Context): boolean {
+  const xfp = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  if (xfp === 'http') return true;
+  if (xfp === 'https') return false;
+  return c.req.url.startsWith('http://');
+}
+
+export interface AppDependencies {
+  releaseStore?: ReleaseObjectStore;
+}
+
 /**
  * Creates the portable Web-Standards Hono application.
  * Zero Node-only or MySQL imports are permitted here so Cloudflare Workers bundle cleanly.
  */
-export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
+export function createApp(
+  driver: SqlDriver,
+  config: AppConfig,
+  deps?: AppDependencies,
+): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
   app.use('*', async (c, next) => {
     c.set('driver', driver);
     c.set('config', config);
+    if (deps?.releaseStore) {
+      c.set('releaseStore', deps.releaseStore);
+    }
     if (config.originSecret) {
       const supplied = c.req.header(config.originSecretHeader) ?? '';
       if (!supplied || !constantTimeEqual(supplied, config.originSecret)) {
@@ -77,6 +120,19 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
           status: 403,
           headers: { 'Cache-Control': 'no-store' },
         });
+      }
+    }
+    if (config.forceWebHttps && isPlainHttpRequest(c)) {
+      try {
+        const reqUrl = new URL(c.req.url);
+        if (!isAgentPlainHttpPath(reqUrl.pathname)) {
+          const targetBase = config.publicBaseUrl?.startsWith('https://')
+            ? config.publicBaseUrl
+            : `https://${reqUrl.host}`;
+          return c.redirect(`${targetBase}${reqUrl.pathname}${reqUrl.search}`, 301);
+        }
+      } catch {
+        // ignore malformed request URL
       }
     }
     await next();
@@ -169,7 +225,7 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
 
   for (const [routePath, template, contentType, bakeOrigin] of scriptRoutes) {
     app.get(routePath, (c) => {
-      const origin = bakeOrigin ? getRequestOrigin(c) : '';
+      const origin = bakeOrigin ? getAgentOrigin(c) : '';
       const body = bakeOrigin
         ? template.replaceAll('__CSLITE_DEFAULT_SERVER__', () => origin)
         : template;
@@ -191,7 +247,7 @@ export function createApp(driver: SqlDriver, config: AppConfig): Hono<AppEnv> {
     }
 
     await ensureMigrated(driver, config);
-    const origin = getRequestOrigin(c);
+    const origin = getAgentOrigin(c);
     const res = await redeemAuthCode(driver, config, m[1]!, origin);
 
     const accept = (c.req.header('accept') || '').toLowerCase();

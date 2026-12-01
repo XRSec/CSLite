@@ -88,31 +88,6 @@ detect_arch() {
 	esac
 }
 
-is_http_only_wget() {
-	tool="$1"
-	help_out="$("$tool" --help </dev/null 2>&1 || true)"
-	case "$help_out" in
-		*"Retrieve files via HTTP or FTP"*) return 0 ;;
-	esac
-	case "$help_out" in
-		*--https*|*--ca-certificate*|*--no-check-certificate*) return 1 ;;
-	esac
-	case "$help_out" in
-		*BusyBox*|*"Usage: wget"*|*"Usage: uclient-fetch"*) return 0 ;;
-	esac
-	return 1
-}
-
-find_openssl_bin() {
-	for ossl in openssl /usr/bin/openssl; do
-		case "$ossl" in
-			/*) [ -x "$ossl" ] && { printf '%s' "$ossl"; return 0; } ;;
-			*) command -v "$ossl" >/dev/null 2>&1 && { command -v "$ossl"; return 0; } ;;
-		esac
-	done
-	return 1
-}
-
 probe_downloader() {
 	if [ -n "${CSLITE_DOWNLOADER:-}" ]; then
 		printf '%s' "$CSLITE_DOWNLOADER"
@@ -124,23 +99,14 @@ probe_downloader() {
 			return 0
 		fi
 	done
-	http_only_wget=""
 	for tool in wget /system/bin/wget; do
 		if command -v "$tool" >/dev/null 2>&1 || [ -x "$tool" ]; then
-			if is_http_only_wget "$tool"; then
-				[ -z "$http_only_wget" ] && http_only_wget="$tool"
-			else
-				printf '%s' "$tool"
-				return 0
-			fi
+			printf '%s' "$tool"
+			return 0
 		fi
 	done
 	if command -v uclient-fetch >/dev/null 2>&1; then
 		printf 'uclient-fetch'
-		return 0
-	fi
-	if ossl_bin="$(find_openssl_bin)"; then
-		printf '%s' "$ossl_bin"
 		return 0
 	fi
 	for bb in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do
@@ -149,11 +115,7 @@ probe_downloader() {
 			return 0
 		fi
 	done
-	if [ -n "$http_only_wget" ]; then
-		printf '%s' "$http_only_wget"
-		return 0
-	fi
-	echo "Error: curl, wget, uclient-fetch, or openssl is required." >&2
+	echo "Error: curl, wget, or uclient-fetch is required." >&2
 	exit 1
 }
 
