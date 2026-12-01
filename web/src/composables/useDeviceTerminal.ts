@@ -12,6 +12,7 @@ import {
   type TerminalEntry,
 } from '../components/device-detail-panels';
 import { loadUserPref, saveUserPref } from '../lib/fleet-cache';
+import { t } from '../i18n';
 import { state, toast } from '../state';
 import { platformMeta, stripAnsi, type CanonicalPlatform } from '../utils';
 import { useCommandPoller, type CommandPollerHandle } from './useCommandPoller';
@@ -68,11 +69,11 @@ function readTermHistoryPref(uid: number | undefined): string[] {
 }
 
 export function createInitialTermTabs(defaultShell = 'auto'): TermTab[] {
-  return [reactive<TermTab>({ id: 't1', title: '默认终端', shell: defaultShell, timeout: 60, entries: [], running: false, stopPoll: null })];
+  return [reactive<TermTab>({ id: 't1', title: t('terminal.defaultTab'), shell: defaultShell, timeout: 60, entries: [], running: false, stopPoll: null })];
 }
 
 export function createInitialDiags(): DiagState[] {
-  return ([['proc', '进程信息'], ['net', '网络端口'], ['disk', '磁盘挂载'], ['log', '系统日志']] as const).map(([id, title]) =>
+  return ([['proc', t('terminal.diagProc')], ['net', t('terminal.diagNet')], ['disk', t('terminal.diagDisk')], ['log', t('terminal.diagLog')]] as const).map(([id, title]) =>
     reactive<DiagState>({ id, title, running: false, status: '', exitCode: null, output: '', updatedAt: '', stopPoll: null }),
   );
 }
@@ -235,7 +236,7 @@ export function useDeviceTerminal(opts: UseDeviceTerminalOptions) {
       });
     } catch (err) {
       if (!isStillValid()) return;
-      cmdOpts.onError(err instanceof ApiError ? err.message : '指令下发失败');
+      cmdOpts.onError(err instanceof ApiError ? err.message : t('terminal.dispatchFailed'));
     }
   }
 
@@ -324,7 +325,7 @@ export function useDeviceTerminal(opts: UseDeviceTerminalOptions) {
     const nextSeq = ++tabSeq;
     const id = `t${Date.now()}_${nextSeq}`;
     termTabs.value.push(
-      reactive<TermTab>({ id, title: `终端 ${nextSeq}`, shell: defaultShell.value, timeout: 60, entries: [], running: false, stopPoll: null }),
+      reactive<TermTab>({ id, title: t('terminal.tabN', { n: nextSeq }), shell: defaultShell.value, timeout: 60, entries: [], running: false, stopPoll: null }),
     );
     activeTermId.value = id;
   }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { DeviceDTO, DeviceHealthSummaryDTO } from '../../../../shared/types';
+import { t } from '../../i18n';
 import { icons } from '../../icons';
 import {
   derivePollHealth,
@@ -82,11 +83,11 @@ const availTxt = computed(() => {
   return active.length ? `${Math.round((active.filter((s) => s === 'ok').length / active.length) * 100)}%` : '--';
 });
 const windowLbl = computed(() =>
-  props.histSummary ? '近 1h' : `近 ${formatCadence(slots.value.length * thresholds.value.pollSec)}`,
+  props.histSummary ? t('dev.last1h') : t('dev.lastWindow', { win: formatCadence(slots.value.length * thresholds.value.pollSec) }),
 );
 const lastSeenRel = computed(() => formatRelativeZh(props.device.last_seen, props.nowMs));
 const dotsLabel = computed(
-  () => `${health.value.label}${cadenceHint.value ? ` · 调度 ${cadenceHint.value}` : ''} (${lastSeenRel.value})`,
+  () => `${health.value.label}${cadenceHint.value ? t('dev.cadenceDot', { cadence: cadenceHint.value }) : ''} (${lastSeenRel.value})`,
 );
 const sDot = computed(() =>
   props.device.status === 'online'
@@ -96,7 +97,11 @@ const sDot = computed(() =>
       : 'dot-err',
 );
 const sTxt = computed(() =>
-  props.device.status === 'online' ? '在线' : props.device.status === 'busy' ? '执行中' : '离线',
+  props.device.status === 'online'
+    ? t('dev.statusOnline')
+    : props.device.status === 'busy'
+      ? t('dev.statusBusy')
+      : t('dev.statusOfflineShort'),
 );
 
 const ips = computed(() => deviceIps(props.device));
@@ -125,7 +130,7 @@ const verUp = computed(
   () =>
     [
       props.device.agent_version ? `v${props.device.agent_version.replace(/^v/, '')}` : '',
-      props.device.metrics?.uptime ? `开机 ${formatDuration(props.device.metrics.uptime)}` : '',
+      props.device.metrics?.uptime ? t('dev.uptime', { dur: formatDuration(props.device.metrics.uptime) }) : '',
     ]
       .filter(Boolean)
       .join(' · ') || '—',
@@ -159,11 +164,11 @@ function onCheckChange(ev: Event) {
         class="row-chk"
         :data-id="device.id"
         :checked="selected"
-        :aria-label="`选择 ${device.name}`"
+        :aria-label="t('dev.selectHostAria', { name: device.name })"
         @change="onCheckChange"
       >
     </td>
-    <td class="col-host" data-lbl="主机">
+    <td class="col-host" :data-lbl="t('dev.colHost')">
       <div class="row gxs min-w-0">
         <button
           type="button"
@@ -171,7 +176,7 @@ function onCheckChange(ev: Event) {
           :class="{ rot: !expanded }"
           :data-exp-btn="device.id"
           :aria-expanded="expanded ? 'true' : 'false'"
-          :title="expanded ? '收起详情' : '展开详情'"
+          :title="expanded ? t('dev.collapseDetail') : t('dev.expandDetail')"
           @click.stop="emit('toggle-expand', device.id)"
           v-html="icons.chevronDown()"
         />
@@ -188,7 +193,7 @@ function onCheckChange(ev: Event) {
         </a>
       </div>
     </td>
-    <td class="col-health" data-lbl="轮询健康值">
+    <td class="col-health" :data-lbl="t('dev.colHealth')">
       <div class="sxs">
         <div class="rb gxs">
           <span class="row gxs">
@@ -212,21 +217,21 @@ function onCheckChange(ev: Event) {
           v-if="ips[0]"
           :ip="ips[0]"
           extra-class="tsm"
-          :tip-prefix="`${fullIpTip} · 点击或双击复制`"
+          :tip-prefix="t('dash.copyIpTip', { tip: fullIpTip })"
         />
         <span v-else class="ip-t mono tsm" :title="fullIpTip">{{ device.hostname || '—' }}</span>
         <button
           v-if="ips.length > 1"
           type="button"
           class="tag tag-accent num"
-          :title="`共 ${ips.length} 个 IP · 点击查看`"
+          :title="t('dev.ipsCountViewTip', { count: ips.length })"
           @click.stop="emit('show-ips', device)"
         >
           +{{ ips.length - 1 }}
         </button>
       </div>
     </td>
-    <td v-if="showGroups" data-lbl="分组">
+    <td v-if="showGroups" :data-lbl="t('dev.colGroups')">
       <div v-if="gids.length" class="grp-stack">
         <button
           v-for="gid in shownGids"
@@ -235,7 +240,7 @@ function onCheckChange(ev: Event) {
           class="grp-pill"
           :class="groupToneClass(gid)"
           :data-filter-grp="gid"
-          :title="`按分组筛选: ${groupName(gid)}`"
+          :title="t('dev.filterByGrpTip', { name: groupName(gid) })"
           @click.stop="emit('filter-group', gid)"
         >
           <span class="grp-pill-txt">{{ groupName(gid) }}</span>
@@ -246,9 +251,9 @@ function onCheckChange(ev: Event) {
       </div>
       <span v-else class="mut txs">—</span>
     </td>
-    <td v-if="showMetrics" data-lbl="资源负载">
+    <td v-if="showMetrics" :data-lbl="t('dev.colMetrics')">
       <span v-if="device.metrics" class="mono txs num">
-        CPU {{ clampPercent(device.metrics.cpu_usage).toFixed(0) }}% · 内存 {{ getMemoryPercent(device.metrics).toFixed(0) }}%
+        CPU {{ clampPercent(device.metrics.cpu_usage).toFixed(0) }}% · {{ t('dash.mem') }} {{ getMemoryPercent(device.metrics).toFixed(0) }}%
       </span>
       <span v-else class="mut txs">—</span>
     </td>
@@ -257,16 +262,16 @@ function onCheckChange(ev: Event) {
         <a
           class="btn bxs ba"
           :href="`#/devices/${encId}`"
-          title="管理主机"
-          aria-label="管理"
+          :title="t('dev.manageHost')"
+          :aria-label="t('dev.manage')"
           @click="emit('open-device', device)"
           v-html="icons.cog()"
         />
         <a
           class="btn bxs bg"
           :href="`#/devices/${encId}?tab=terminal`"
-          title="在线终端"
-          aria-label="终端"
+          :title="t('dev.onlineTerm')"
+          :aria-label="t('dev.termShort')"
           @click="emit('open-device', device)"
           v-html="icons.console()"
         />
@@ -278,7 +283,7 @@ function onCheckChange(ev: Event) {
       <div class="exp-b">
         <div class="exp-g">
           <div class="exp-s">
-            <div class="mut t2xs">资源监控</div>
+            <div class="mut t2xs">{{ t('dev.resMonitor') }}</div>
             <template v-if="device.metrics">
               <div class="exp-m">
                 <span class="mut">CPU</span>
@@ -292,18 +297,18 @@ function onCheckChange(ev: Event) {
                 <span class="mono num">{{ cpuPct.toFixed(1) }}%</span>
               </div>
               <div v-if="device.metrics.load_avg" class="exp-k">
-                <span class="mut nw">负载</span>
+                <span class="mut nw">{{ t('dev.load') }}</span>
                 <span class="mono num">{{ device.metrics.load_avg }}</span>
               </div>
               <div class="exp-m">
-                <span class="mut">内存</span>
+                <span class="mut">{{ t('dash.mem') }}</span>
                 <div class="mbar">
                   <div class="mbar-fill mbar-ok" :style="{ width: `${memPct.toFixed(1)}%` }" />
                 </div>
                 <span class="mono num">{{ memText }}</span>
               </div>
               <div class="exp-m">
-                <span class="mut">磁盘</span>
+                <span class="mut">{{ t('dev.disk') }}</span>
                 <div class="mbar">
                   <div
                     class="mbar-fill"
@@ -314,16 +319,16 @@ function onCheckChange(ev: Event) {
                 <span class="mono num">{{ diskPct.toFixed(0) }}%</span>
               </div>
               <div class="exp-k">
-                <span class="mut nw">网络</span>
+                <span class="mut nw">{{ t('dev.network') }}</span>
                 <span class="mono num">↓ {{ formatRate(device.metrics.network_in) }} · ↑ {{ formatRate(device.metrics.network_out) }}</span>
               </div>
             </template>
-            <span v-else class="mut txs">暂无遥测快照</span>
+            <span v-else class="mut txs">{{ t('dev.noTelemetry') }}</span>
           </div>
           <div class="exp-s">
-            <div class="mut t2xs">网络与系统</div>
+            <div class="mut t2xs">{{ t('dev.netAndSys') }}</div>
             <div class="exp-k">
-              <span class="mut nw">主 IP</span>
+              <span class="mut nw">{{ t('dev.primaryIp') }}</span>
               <span class="row gxs min-w-0">
                 <IpCopy v-if="ips[0]" :ip="ips[0]" />
                 <span v-else class="mut">—</span>
@@ -331,7 +336,7 @@ function onCheckChange(ev: Event) {
                   v-if="ips.length > 1"
                   type="button"
                   class="tag tag-accent num"
-                  :title="`共 ${ips.length} 个 IP · 点击查看全部`"
+                  :title="t('dash.ipsCountTip', { count: ips.length })"
                   @click.stop="emit('show-ips', device)"
                 >
                   +{{ ips.length - 1 }}
@@ -339,38 +344,38 @@ function onCheckChange(ev: Event) {
               </span>
             </div>
             <div class="exp-k">
-              <span class="mut nw">主机名</span>
+              <span class="mut nw">{{ t('dev.hostname') }}</span>
               <span class="mono truncate" :title="device.hostname || ''">{{ device.hostname || '—' }}</span>
             </div>
             <div class="exp-k">
-              <span class="mut nw">系统/架构</span>
+              <span class="mut nw">{{ t('dev.osArch') }}</span>
               <span class="truncate" :title="subOs">{{ subOs || '—' }}</span>
             </div>
             <div class="exp-k">
-              <span class="mut nw">探针/运行</span>
+              <span class="mut nw">{{ t('dev.agentUptime') }}</span>
               <span class="mono num">{{ verUp }}</span>
             </div>
           </div>
           <div class="exp-s">
-            <div class="mut t2xs">轮询与健康</div>
+            <div class="mut t2xs">{{ t('dev.pollAndHealth') }}</div>
             <div class="exp-k">
-              <span class="mut nw">状态</span>
+              <span class="mut nw">{{ t('dash.colStatus') }}</span>
               <StatusBadge :status="device.status" />
             </div>
             <div class="exp-k">
-              <span class="mut nw">轮询健康</span>
+              <span class="mut nw">{{ t('dev.pollHealth') }}</span>
               <span :class="health.textCls">{{ health.label }}</span>
             </div>
             <div class="exp-k">
-              <span class="mut nw">调度周期</span>
+              <span class="mut nw">{{ t('dev.cadencePeriod') }}</span>
               <span class="mono num">{{ cadenceHint || '—' }}</span>
             </div>
             <div class="exp-k">
-              <span class="mut nw">最近轮询</span>
+              <span class="mut nw">{{ t('dev.lastPoll') }}</span>
               <span class="mono num">{{ formatDate(device.last_seen) }}</span>
             </div>
             <div class="exp-k">
-              <span class="mut nw">主机 ID</span>
+              <span class="mut nw">{{ t('dev.hostId') }}</span>
               <span class="mono truncate" :title="device.id">{{ device.id }}</span>
             </div>
           </div>
@@ -382,7 +387,7 @@ function onCheckChange(ev: Event) {
             @click="emit('open-device', device)"
           >
             <span style="display:inline-flex" v-html="icons.activity()" />
-            <span>健康检测</span>
+            <span>{{ t('dev.healthProbe') }}</span>
           </a>
           <a
             class="btn bxs bg"
@@ -390,27 +395,27 @@ function onCheckChange(ev: Event) {
             @click="emit('open-device', device)"
           >
             <span style="display:inline-flex" v-html="icons.console()" />
-            <span>在线终端</span>
+            <span>{{ t('dev.onlineTerm') }}</span>
           </a>
           <a class="btn bxs bg" :href="`#/logs?tab=health&device_id=${encId}`">
             <span style="display:inline-flex" v-html="icons.logs()" />
-            <span>健康日志</span>
+            <span>{{ t('dev.healthLogs') }}</span>
           </a>
           <button type="button" class="btn bxs ba" @click="emit('upgrade', device)">
             <span style="display:inline-flex" v-html="icons.download()" />
-            <span>升级探针</span>
+            <span>{{ t('dev.upgradeAgent') }}</span>
           </button>
           <button type="button" class="btn bxs bg" @click="emit('deploy', device)">
             <span style="display:inline-flex" v-html="icons.key()" />
-            <span>安装命令</span>
+            <span>{{ t('dev.installCmd') }}</span>
           </button>
           <button type="button" class="btn bxs bg" @click="emit('edit', device)">
             <span style="display:inline-flex" v-html="icons.edit()" />
-            <span>编辑主机</span>
+            <span>{{ t('dev.editHost') }}</span>
           </button>
           <button type="button" class="btn bxs bg ter" @click="emit('delete', device)">
             <span style="display:inline-flex" v-html="icons.trash()" />
-            <span>删除主机</span>
+            <span>{{ t('dev.delHost') }}</span>
           </button>
         </div>
       </div>

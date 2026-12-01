@@ -8,6 +8,7 @@ import StatusBadge from '../components/vue/StatusBadge.vue';
 import { fleetDevices, fleetGroups, hydrateFleetFromCache, refreshFleet } from '../composables/useFleet';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { isSessionCurrent, runGuardedMutation, sessionEpoch } from '../composables/useSession';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { groupToneClass } from '../lib/poll-health';
 import { state, toast } from '../state';
@@ -64,7 +65,7 @@ async function load(silent = false) {
     await refreshFleet();
   } catch (err) {
     if (!silent && !keepAlive.isStale(seq)) {
-      toast(err instanceof ApiError ? err.message : '加载分组失败', 'err');
+      toast(err instanceof ApiError ? err.message : t('groups.loadFailed'), 'err');
     }
   }
 }
@@ -89,9 +90,9 @@ async function submitGroupForm() {
       () => (target ? api.updateGroup(target.id, { name, description }) : api.createGroup({ name, description })),
       {
         isAlive: () => keepAlive.isActive.value,
-        errorTitle: '操作失败',
+        errorTitle: t('groups.opFailed'),
         onSuccess: async () => {
-          toast(target ? '分组已更新' : '分组已创建', 'ok');
+          toast(target ? t('groups.updated') : t('groups.created'), 'ok');
           formModalOpen.value = false;
           await load(false);
         },
@@ -117,9 +118,9 @@ async function confirmDeleteGroup() {
   try {
     await runGuardedMutation(() => api.deleteGroup(g.id), {
       isAlive: () => keepAlive.isActive.value,
-      errorTitle: '操作失败',
+      errorTitle: t('groups.opFailed'),
       onSuccess: async () => {
-        toast(`已删除分组 "${g.name}"`, 'ok');
+        toast(t('groups.deleted', { name: g.name }), 'ok');
         deleteTarget.value = null;
         await load(false);
       },
@@ -182,10 +183,10 @@ async function saveMembers() {
       },
       {
         isAlive: () => keepAlive.isActive.value,
-        errorTitle: '更新成员失败',
+        errorTitle: t('groups.updateMembersFailed'),
         onSuccess: async () => {
           membersTarget.value = null;
-          toast(`已更新 "${g.name}" 分组成员`, 'ok');
+          toast(t('groups.membersUpdated', { name: g.name }), 'ok');
           await load(false);
         },
       },
@@ -223,21 +224,21 @@ const keepAlive = useKeepAliveView({
   <div>
     <div class="page-head">
       <div>
-        <h2 class="page-title">主机分组</h2>
-        <div class="mut txs mt-1">分组管理与批量调度</div>
+        <h2 class="page-title">{{ t('groups.title') }}</h2>
+        <div class="mut txs mt-1">{{ t('groups.subtitle') }}</div>
       </div>
       <div class="row gsm wrap">
         <button type="button" class="btn bsm bg" id="grp-refresh" @click="load(false)">
-          <span style="display: inline-flex" v-html="icons.refresh()" /> 刷新
+          <span style="display: inline-flex" v-html="icons.refresh()" /> {{ t('groups.refresh') }}
         </button>
         <button type="button" class="btn bsm bp" id="grp-create" @click="openGroupForm()">
-          <span style="display: inline-flex" v-html="icons.plus()" /> 新建分组
+          <span style="display: inline-flex" v-html="icons.plus()" /> {{ t('groups.createBtn') }}
         </button>
       </div>
     </div>
 
     <div v-if="!groupCards.length" class="card">
-      <div class="emp-i mut">暂无主机分组，点击右上角“新建分组”开始整理设备。</div>
+      <div class="emp-i mut">{{ t('groups.empty') }}</div>
     </div>
 
     <div v-else class="cards-grid">
@@ -245,14 +246,18 @@ const keepAlive = useKeepAliveView({
         <div class="rb">
           <div>
             <h3 class="card-title">{{ item.group.name }}</h3>
-            <div class="mut txs">{{ item.group.description || '暂无描述' }}</div>
+            <div class="mut txs">{{ item.group.description || t('groups.noDesc') }}</div>
           </div>
-          <span class="grp-pill num" :class="groupToneClass(item.group.id)">{{ item.count }} 台</span>
+          <span class="grp-pill num" :class="groupToneClass(item.group.id)">
+            {{ t('groups.hostCount', { count: item.count }) }}
+          </span>
         </div>
 
         <div class="mut txs num">
-          <template v-if="item.members.length"><span class="tok">{{ item.onlineCount }} 在线</span> · </template>
-          创建于 {{ formatDate(item.group.created_at).slice(0, 10) }}
+          <template v-if="item.members.length">
+            <span class="tok">{{ t('groups.onlineCount', { count: item.onlineCount }) }}</span> ·
+          </template>
+          {{ t('groups.createdAt', { date: formatDate(item.group.created_at).slice(0, 10) }) }}
         </div>
 
         <div v-if="item.members.length" class="grp-members">
@@ -271,24 +276,24 @@ const keepAlive = useKeepAliveView({
         <div class="rb wrap gxs pt-1">
           <div class="row gxs">
             <button type="button" class="btn bxs ba" @click="openMembersModal(item.group)">
-              <span style="display: inline-flex" v-html="icons.devices()" /> 分配主机
+              <span style="display: inline-flex" v-html="icons.devices()" /> {{ t('groups.assignHosts') }}
             </button>
             <a class="btn bxs bg" :href="`#/console?group=${encodeURIComponent(item.group.id)}`">
-              <span style="display: inline-flex" v-html="icons.console()" /> 批量执行
+              <span style="display: inline-flex" v-html="icons.console()" /> {{ t('groups.batchRun') }}
             </a>
           </div>
           <div class="row gxs">
             <button
               type="button"
               class="btn bxs bg"
-              title="编辑"
+              :title="t('groups.edit')"
               @click="openGroupForm(item.group)"
               v-html="icons.edit()"
             />
             <button
               type="button"
               class="btn bxs bg ter"
-              title="删除"
+              :title="t('groups.delete')"
               @click="openDeleteModal(item.group)"
               v-html="icons.trash()"
             />
@@ -299,12 +304,12 @@ const keepAlive = useKeepAliveView({
 
     <AppModal
       :open="formModalOpen"
-      :title="editingGroup ? `编辑分组 — ${editingGroup.name}` : '新建主机分组'"
+      :title="editingGroup ? t('groups.editModalTitle', { name: editingGroup.name }) : t('groups.createModalTitle')"
       @close="formModalOpen = false"
     >
       <form id="grp-form" class="smd" @submit.prevent="submitGroupForm">
         <div class="field">
-          <label for="gf-name">分组名称</label>
+          <label for="gf-name">{{ t('groups.nameLabel') }}</label>
           <input
             id="gf-name"
             v-model="formName"
@@ -312,47 +317,47 @@ const keepAlive = useKeepAliveView({
             type="text"
             required
             maxlength="80"
-            placeholder="例如 edge-routers"
+            :placeholder="t('groups.namePlaceholder')"
           />
         </div>
         <div class="field">
-          <label for="gf-desc">分组描述</label>
+          <label for="gf-desc">{{ t('groups.descLabel') }}</label>
           <textarea
             id="gf-desc"
             v-model="formDesc"
             class="input"
             rows="3"
-            placeholder="OpenWrt 边缘网关集群"
+            :placeholder="t('groups.descPlaceholder')"
           />
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn bg" @click="formModalOpen = false">取消</button>
+        <button type="button" class="btn bg" @click="formModalOpen = false">{{ t('groups.cancel') }}</button>
         <button type="submit" form="grp-form" class="btn bp" :disabled="formSubmitting">
-          {{ editingGroup ? '保存修改' : '立即创建' }}
+          {{ editingGroup ? t('groups.saveChanges') : t('groups.createNow') }}
         </button>
       </template>
     </AppModal>
 
     <AppModal
       :open="Boolean(deleteTarget)"
-      title="删除分组"
+      :title="t('groups.deleteModalTitle')"
       @close="deleteTarget = null"
     >
       <p v-if="deleteTarget">
-        确定删除分组 <strong>{{ deleteTarget.name }}</strong> 吗？（主机不会被删除，仅解除分组关联）
+        {{ t('groups.deleteConfirmPrefix') }}<strong>{{ deleteTarget.name }}</strong>{{ t('groups.deleteConfirmSuffix') }}
       </p>
       <template #footer>
-        <button type="button" class="btn bg" @click="deleteTarget = null">取消</button>
+        <button type="button" class="btn bg" @click="deleteTarget = null">{{ t('groups.cancel') }}</button>
         <button type="button" class="btn be" :disabled="deleting" @click="confirmDeleteGroup">
-          确认删除
+          {{ t('groups.confirmDelete') }}
         </button>
       </template>
     </AppModal>
 
     <AppModal
       :open="Boolean(membersTarget)"
-      :title="membersTarget ? `分配成员主机 — ${membersTarget.name}` : ''"
+      :title="membersTarget ? t('groups.membersModalTitle', { name: membersTarget.name }) : ''"
       wide
       @close="membersTarget = null"
     >
@@ -362,10 +367,10 @@ const keepAlive = useKeepAliveView({
           v-model="memberSearch"
           class="input ism"
           type="search"
-          placeholder="搜索主机名称 / IP…"
+          :placeholder="t('groups.searchHostsPlaceholder')"
         />
         <div id="gm-list" class="target-list max-h-340">
-          <div v-if="!filteredDevices.length" class="mut txs p-2">无匹配主机</div>
+          <div v-if="!filteredDevices.length" class="mut txs p-2">{{ t('groups.noMatchedHosts') }}</div>
           <label
             v-for="d in filteredDevices"
             :key="d.id"
@@ -405,9 +410,9 @@ const keepAlive = useKeepAliveView({
         </div>
       </div>
       <template #footer>
-        <button type="button" class="btn bg" @click="membersTarget = null">取消</button>
+        <button type="button" class="btn bg" @click="membersTarget = null">{{ t('groups.cancel') }}</button>
         <button type="button" class="btn bp" id="gm-save" :disabled="membersSaving" @click="saveMembers">
-          保存成员
+          {{ t('groups.saveMembers') }}
         </button>
       </template>
     </AppModal>

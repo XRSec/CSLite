@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { UserRole, type ApiKeyDTO, type UserDTO } from '../../../../shared/types';
+import { t } from '../../i18n';
 import { icons } from '../../icons';
 import { copyText } from '../../state';
 import AppModal from './AppModal.vue';
@@ -29,10 +30,10 @@ const emit = defineEmits<{
   'confirm:deleteUser': [];
 }>();
 
-const ROLE_OPTS: Array<[string, string]> = [
-  ['0', '普通成员'],
-  ['1', '管理员'],
-];
+const roleOpts = computed<Array<[string, string]>>(() => [
+  ['0', t('settings.roleRegular')],
+  ['1', t('settings.roleAdmin')],
+]);
 
 const mintedCopied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,7 +76,7 @@ function copyMintedKey(fromPre = false): void {
     const sel = window.getSelection?.()?.toString() ?? '';
     if (sel && sel.length < props.mintedApiKey.length) return;
   }
-  void copyText(props.mintedApiKey, '已复制 API Key');
+  void copyText(props.mintedApiKey, t('settings.copiedApiKey'));
   mintedCopied.value = true;
   clearTimers();
   copyTimer = setTimeout(() => {
@@ -102,11 +103,11 @@ onBeforeUnmount(clearTimers);
   <!-- Minted API Key Modal -->
   <AppModal
     :open="mintedKeyOpen"
-    title="API Key 已生成 — 请立即复制"
+    :title="t('settings.mintedKeyTitle')"
     @close="emit('close:mintedKey')"
   >
     <div class="ssm">
-      <div class="alert alert-warn">此明文仅展示这一次，关闭后无法找回。</div>
+      <div class="alert alert-warn">{{ t('settings.mintedKeyWarn') }}</div>
       <div class="code-box" data-vue-codebox :class="{ 'is-copied': mintedCopied }">
         <button
           id="ak-copy"
@@ -114,41 +115,41 @@ onBeforeUnmount(clearTimers);
           class="btn bxs code-copy"
           @click="copyMintedKey(false)"
         >
-          <template v-if="mintedCopied">✓ 已复制</template>
-          <template v-else><span v-html="icons.copy()" /> 复制</template>
+          <template v-if="mintedCopied">{{ t('settings.copiedBadge') }}</template>
+          <template v-else><span v-html="icons.copy()" /> {{ t('settings.copy') }}</template>
         </button>
         <pre
           class="code-pre"
-          title="点击或双击复制"
+          :title="t('settings.clickToCopy')"
           @click="copyMintedKey(true)"
           @dblclick.prevent="copyMintedKey(false)"
         ><code>{{ mintedApiKey }}</code></pre>
       </div>
     </div>
     <template #footer>
-      <button type="button" class="btn bp" @click="emit('close:mintedKey')">完成</button>
+      <button type="button" class="btn bp" @click="emit('close:mintedKey')">{{ t('settings.done') }}</button>
     </template>
   </AppModal>
 
   <!-- Revoke API Key Confirm Modal -->
   <AppModal
     :open="Boolean(revokeTarget)"
-    title="吊销 API Key"
+    :title="t('settings.revokeKeyTitle')"
     @close="emit('close:revoke')"
   >
     <p v-if="revokeTarget && (revokeTarget.device_name || revokeTarget.device_id)">
-      吊销后仅绑定主机 "{{ revokeTarget.device_name || revokeTarget.device_id }}" 失去认证权限，可在主机“安装命令”中重新签发。
+      {{ t('settings.revokeBoundMsg', { device: revokeTarget.device_name || revokeTarget.device_id || '' }) }}
     </p>
-    <p v-else>吊销后使用该密钥的探针将立即失去认证权限，确定继续吗？</p>
+    <p v-else>{{ t('settings.revokeGlobalMsg') }}</p>
     <template #footer>
-      <button type="button" class="btn bg" @click="emit('close:revoke')">取消</button>
+      <button type="button" class="btn bg" @click="emit('close:revoke')">{{ t('settings.cancel') }}</button>
       <button
         type="button"
         class="btn be"
         :disabled="revokingKey"
         @click="emit('confirm:revoke')"
       >
-        确认吊销
+        {{ t('settings.confirmRevoke') }}
       </button>
     </template>
   </AppModal>
@@ -156,12 +157,12 @@ onBeforeUnmount(clearTimers);
   <!-- New User Modal -->
   <AppModal
     :open="newUserOpen"
-    title="新增用户账号"
+    :title="t('settings.newUserTitle')"
     @close="emit('close:newUser')"
   >
     <form id="nu-form" class="smd" @submit.prevent="handleCreateUser">
       <div class="field">
-        <label for="nu-user">用户名</label>
+        <label for="nu-user">{{ t('settings.username') }}</label>
         <input
           id="nu-user"
           v-model="nuUser"
@@ -173,7 +174,7 @@ onBeforeUnmount(clearTimers);
         >
       </div>
       <div class="field">
-        <label for="nu-email">邮箱</label>
+        <label for="nu-email">{{ t('settings.email') }}</label>
         <input
           id="nu-email"
           v-model="nuEmail"
@@ -183,7 +184,7 @@ onBeforeUnmount(clearTimers);
         >
       </div>
       <div class="field">
-        <label for="nu-pass">密码</label>
+        <label for="nu-pass">{{ t('settings.password') }}</label>
         <input
           id="nu-pass"
           v-model="nuPass"
@@ -194,24 +195,24 @@ onBeforeUnmount(clearTimers);
         >
       </div>
       <div class="field">
-        <label for="nu-role">角色</label>
+        <label for="nu-role">{{ t('settings.colRole') }}</label>
         <CustomSelect
           id="nu-role"
           v-model="nuRole"
-          :options="ROLE_OPTS"
+          :options="roleOpts"
           size="full"
         />
       </div>
     </form>
     <template #footer>
-      <button type="button" class="btn bg" @click="emit('close:newUser')">取消</button>
+      <button type="button" class="btn bg" @click="emit('close:newUser')">{{ t('settings.cancel') }}</button>
       <button
         type="submit"
         form="nu-form"
         class="btn bp"
         :disabled="creatingUser"
       >
-        创建用户
+        {{ t('settings.createUser') }}
       </button>
     </template>
   </AppModal>
@@ -219,30 +220,30 @@ onBeforeUnmount(clearTimers);
   <!-- Delete User Confirm Modal -->
   <AppModal
     :open="Boolean(deleteUserTarget)"
-    :title="deleteUserTarget?.role === UserRole.ADMIN ? '删除管理员' : '删除用户'"
+    :title="deleteUserTarget?.role === UserRole.ADMIN ? t('settings.deleteAdminTitle') : t('settings.deleteUserTitle')"
     @close="emit('close:deleteUser')"
   >
     <template v-if="deleteUserTarget?.role === UserRole.ADMIN">
-      <p>确定删除管理员 <strong>{{ deleteUserTarget.username }}</strong> 吗？</p>
+      <p>{{ t('settings.deleteAdminConfirmPrefix') }}<strong>{{ deleteUserTarget.username }}</strong>{{ t('settings.deleteAdminConfirmSuffix') }}</p>
       <p class="mut txs mt-1">
-        删除管理员后，其名下探针 API Keys、主机与分组将自动移交至当前管理员名下，已部署探针不会断联。
+        {{ t('settings.deleteAdminNote') }}
       </p>
     </template>
     <template v-else-if="deleteUserTarget">
-      <p>确定删除用户 <strong>{{ deleteUserTarget.username }}</strong> 吗？</p>
+      <p>{{ t('settings.deleteUserConfirmPrefix') }}<strong>{{ deleteUserTarget.username }}</strong>{{ t('settings.deleteUserConfirmSuffix') }}</p>
       <p class="mut txs mt-1">
-        其名下主机与分组将移交至当前管理员，个人 API Keys 将被吊销。
+        {{ t('settings.deleteUserNote') }}
       </p>
     </template>
     <template #footer>
-      <button type="button" class="btn bg" @click="emit('close:deleteUser')">取消</button>
+      <button type="button" class="btn bg" @click="emit('close:deleteUser')">{{ t('settings.cancel') }}</button>
       <button
         type="button"
         class="btn be"
         :disabled="deletingUser"
         @click="emit('confirm:deleteUser')"
       >
-        确认删除
+        {{ t('settings.confirmDelete') }}
       </button>
     </template>
   </AppModal>

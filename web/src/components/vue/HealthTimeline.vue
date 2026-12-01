@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { HealthBucketStatus, HealthHistoryBucketDTO } from '../../../../shared/types';
+import { t } from '../../i18n';
+import type { MessageKey } from '../../locales';
 
-const BUCKET_LABELS: Record<HealthBucketStatus, string> = {
-  ok: '正常',
-  warn: '波动',
-  err: '离线',
-  empty: '无记录',
+const BUCKET_KEYS: Record<HealthBucketStatus, MessageKey> = {
+  ok: 'health.bucketOk',
+  warn: 'health.bucketWarn',
+  err: 'health.bucketErr',
+  empty: 'health.bucketEmpty',
 };
 
 const props = withDefaults(
@@ -18,8 +20,10 @@ const props = withDefaults(
     rightAxis: string;
     label?: string;
   }>(),
-  { fleet: false, label: '健康状态时间轴' },
+  { fleet: false },
 );
+
+const ariaLabel = computed(() => props.label ?? t('health.timelineAria'));
 
 const wrapRef = ref<HTMLElement | null>(null);
 const stripRef = ref<HTMLElement | null>(null);
@@ -40,10 +44,10 @@ const hideBefore = computed(() => Math.max(0, props.buckets.length - cap.value))
 const visibleLeftAxis = computed(() => props.buckets[hideBefore.value]?.label ?? props.leftAxis);
 
 function tipFor(b: HealthHistoryBucketDTO): string {
-  const pctTxt = b.uptime_pct === null ? '无样本' : `可用率 ${b.uptime_pct.toFixed(1)}%`;
-  const fleetTxt = props.fleet && b.total_devices > 0 ? ` · ${b.online_devices}/${b.total_devices} 在线` : '';
-  const hbTxt = b.expected > 0 ? ` · ${b.samples}/${b.expected} 心跳` : '';
-  return `${b.label} · ${BUCKET_LABELS[b.status]} · ${pctTxt}${fleetTxt}${hbTxt}`;
+  const pctTxt = b.uptime_pct === null ? t('health.noSamples') : t('health.uptimePct', { pct: b.uptime_pct.toFixed(1) });
+  const fleetTxt = props.fleet && b.total_devices > 0 ? ` · ${t('health.onlineRatio', { online: b.online_devices, total: b.total_devices })}` : '';
+  const hbTxt = b.expected > 0 ? ` · ${t('health.hbRatio', { samples: b.samples, expected: b.expected })}` : '';
+  return `${b.label} · ${t(BUCKET_KEYS[b.status])} · ${pctTxt}${fleetTxt}${hbTxt}`;
 }
 
 function showFor(ev: Event) {
@@ -93,7 +97,7 @@ onBeforeUnmount(() => ro?.disconnect());
     @mouseleave="hide"
     @focusout="hide"
   >
-    <div ref="stripRef" class="up-strip up-lg" role="img" :aria-label="label">
+    <div ref="stripRef" class="up-strip up-lg" role="img" :aria-label="ariaLabel">
       <i
         v-for="(b, idx) in buckets"
         :key="b.start || idx"

@@ -1,6 +1,7 @@
 import type { SystemInfoDTO, UpdateSystemSettingsRequest } from '../../../shared/types';
 import { api, ApiError } from '../api';
 import { isSessionCurrent, sessionEpoch } from '../composables/useSession';
+import { t } from '../i18n';
 import { state, syncActiveTimeZone, toast } from '../state';
 import { esc, isValidTimeZone, TIMEZONE_PRESETS } from '../utils';
 import { btn, fieldHtml, formModal, hInp, on, onAll, selectHtml, syncSelectUi, val } from './ui';
@@ -25,7 +26,7 @@ interface SysModalCtx {
 }
 
 function resetBtnHtml(ovr: boolean, extraCls = ''): string {
-  return ovr ? btn('恢复默认', 'id="sys-reset-ovr"', `bxs bg${extraCls}`) : '';
+  return ovr ? btn(t('sysModal.resetDefault'), 'id="sys-reset-ovr"', `bxs bg${extraCls}`) : '';
 }
 
 function chipRowHtml(items: Array<[string | number, string]>, ovr: boolean): string {
@@ -50,17 +51,17 @@ function parseBoundedInt(raw: string, min: number, max: number): number | null {
 function openGithubTokenModal(info: SystemInfoDTO, ctx: SysModalCtx): void {
   const isOverridden = info.github_token_source === 'setting';
   const envText = info.env_github_token_configured
-    ? '环境变量已配置'
-    : '未设环境变量（匿名限 60 次/h）';
+    ? t('sysModal.envConfigured')
+    : t('sysModal.envUnsetRateLimit');
   formModal({
-    title: '配置 GitHub Token',
+    title: t('sysModal.githubTokenTitle'),
     formId: 'sys-gh-form',
-    submitLabel: '保存配置',
+    submitLabel: t('sysModal.saveConfig'),
     fieldsHtml:
-      `<div class="mut txs">状态：<strong>${info.github_token_configured ? '已配置' : '未配置'}</strong>（${esc(envText)}）</div>` +
+      `<div class="mut txs">${esc(t('sysModal.statusPrefix'))}<strong>${esc(info.github_token_configured ? t('settings.configured') : t('settings.notConfigured'))}</strong>${esc(t('sysModal.paren', { text: envText }))}</div>` +
       fieldHtml(
         'sys-gh-tok',
-        'GitHub PAT（获取 Release SHA-256）',
+        t('sysModal.githubPatLabel'),
         hInp('sys-gh-tok', 'password', 'autocomplete="off" placeholder="ghp_... / github_pat_..."', 'input mono'),
       ) +
       (isOverridden ? `<div class="row re">${resetBtnHtml(true)}</div>` : ''),
@@ -71,10 +72,10 @@ function openGithubTokenModal(info: SystemInfoDTO, ctx: SysModalCtx): void {
       return ctx.submit(panel, close, () => {
         const tok = val(panel, '#sys-gh-tok');
         if (!tok || /\s/.test(tok)) {
-          toast('请输入有效 Token（不含空格）', 'warn');
+          toast(t('sysModal.invalidToken'), 'warn');
           return null;
         }
-        return { patch: { github_token: tok }, msg: 'GitHub Token 已保存' };
+        return { patch: { github_token: tok }, msg: t('sysModal.githubTokenSaved') };
       });
     },
   });
@@ -86,24 +87,24 @@ function openIntervalModal(
   ctx: SysModalCtx,
 ): void {
   const isHb = key === 'heartbeat_interval';
-  const title = isHb ? '编辑心跳间隔' : '编辑轮询间隔';
+  const title = isHb ? t('sysModal.editHeartbeatTitle') : t('sysModal.editPollTitle');
   const envName = isHb ? 'CSLITE_HEARTBEAT_INTERVAL' : 'CSLITE_POLL_INTERVAL';
   const envVal = isHb ? info.env_heartbeat_interval : info.env_poll_interval;
   const curVal = isHb ? info.heartbeat_interval : info.poll_interval;
   const isOverridden = (isHb ? info.heartbeat_interval_source : info.poll_interval_source) === 'setting';
   const [min, max, defVal] = isHb ? [10, 3600, 60] : [1, 300, 10];
   const presets: Array<[number, string]> = (isHb ? [30, 60, 120, 300] : [5, 10, 15, 30, 60]).map((n) => [n, `${n}s`]);
-  const envText = envVal != null ? `${envName}=${envVal}s` : `默认 ${defVal}s`;
+  const envText = envVal != null ? `${envName}=${envVal}s` : t('sysModal.defaultSeconds', { n: defVal });
 
   formModal({
     title,
     formId: 'sys-int-form',
-    submitLabel: '保存配置',
+    submitLabel: t('sysModal.saveConfig'),
     fieldsHtml:
-      `<div class="mut txs">当前：<strong>${curVal}s</strong>（${esc(envText)}）</div>` +
+      `<div class="mut txs">${esc(t('sysModal.currentPrefix'))}<strong>${curVal}s</strong>${esc(t('sysModal.paren', { text: envText }))}</div>` +
       fieldHtml(
         'sys-int-val',
-        `${isHb ? '心跳' : '轮询'} (${min}–${max}s)`,
+        isHb ? t('sysModal.heartbeatRangeLabel', { min, max }) : t('sysModal.pollRangeLabel', { min, max }),
         hInp('sys-int-val', 'number', `min="${min}" max="${max}" step="1" required value="${curVal}"`, 'input mono num'),
       ) +
       chipRowHtml(presets, isOverridden),
@@ -114,10 +115,10 @@ function openIntervalModal(
       return ctx.submit(panel, close, () => {
         const parsed = parseBoundedInt(val(panel, '#sys-int-val'), min, max);
         if (parsed === null) {
-          toast(`请输入 ${min}–${max} 之间的整数`, 'warn');
+          toast(t('sysModal.intRangeWarn', { min, max }), 'warn');
           return null;
         }
-        return { patch: { [key]: parsed }, msg: '间隔已更新' };
+        return { patch: { [key]: parsed }, msg: t('sysModal.intervalUpdated') };
       });
     },
   });
@@ -133,17 +134,23 @@ function openToggleModal(
   const envRaw = isAutoUpg ? info.env_auto_upgrade : info.env_allow_registration;
   const envName = isAutoUpg ? 'CSLITE_AUTO_UPGRADE' : 'CSLITE_ALLOW_REGISTRATION';
   const curBool = isAutoUpg ? info.auto_upgrade !== false : info.allow_registration;
-  const envText = envRaw != null ? `${envName}=${envRaw}` : '未设环境变量，默认开启';
+  const envText = envRaw != null ? `${envName}=${envRaw}` : t('sysModal.envUnsetDefaultOn');
   const opts: Array<[string, string]> = isAutoUpg
-    ? [['true', `已开启（自动升至 ${info.agent_version || '最新版'}）`], ['false', '已关闭（仅手动升级）']]
-    : [['true', '已开启（允许新探针注册）'], ['false', '已关闭（禁止未绑定注册）']];
+    ? [
+        ['true', t('sysModal.autoUpgradeOn', { ver: info.agent_version || t('sysModal.latestVersion') })],
+        ['false', t('sysModal.autoUpgradeOff')],
+      ]
+    : [
+        ['true', t('sysModal.autoRegOn')],
+        ['false', t('sysModal.autoRegOff')],
+      ];
   formModal({
-    title: `编辑探针自动${isAutoUpg ? '升级' : '注册'}`,
+    title: isAutoUpg ? t('sysModal.editAutoUpgradeTitle') : t('sysModal.editAutoRegTitle'),
     formId: 'sys-reg-form',
-    submitLabel: '保存配置',
+    submitLabel: t('sysModal.saveConfig'),
     fieldsHtml:
       `<div class="mut txs">${esc(envText)}</div>` +
-      fieldHtml('sys-reg-sel', isAutoUpg ? '升级策略' : '注册策略', selectHtml('sys-reg-sel', opts, curBool ? 'true' : 'false', 'input')) +
+      fieldHtml('sys-reg-sel', isAutoUpg ? t('sysModal.upgradePolicy') : t('sysModal.regPolicy'), selectHtml('sys-reg-sel', opts, curBool ? 'true' : 'false', 'input')) +
       (isOverridden ? `<div class="row re">${resetBtnHtml(true)}</div>` : ''),
     onMount(panel, close) {
       return ctx.mount(panel, close, key);
@@ -151,7 +158,7 @@ function openToggleModal(
     onSubmit(panel, close) {
       return ctx.submit(panel, close, () => ({
         patch: { [key]: val(panel, '#sys-reg-sel') === 'true' },
-        msg: '配置已更新',
+        msg: t('sysModal.configUpdated'),
       }));
     },
   });
@@ -162,19 +169,19 @@ function openTimezoneModal(info: SystemInfoDTO, ctx: SysModalCtx): void {
   const isPreset = Boolean(info.timezone && TIMEZONE_PRESETS.some(([z]) => z === info.timezone));
   const tzOpts: Array<[string, string]> = [
     ...TIMEZONE_PRESETS.map(([z, l]): [string, string] => [z, l]),
-    ['__custom__', '自定义 IANA 时区…'],
+    ['__custom__', t('sysModal.customIanaOpt')],
   ];
   const initSel = isPreset ? info.timezone : '__custom__';
   const initCust = !isPreset ? info.timezone : '';
-  const envText = info.env_timezone ? `TZ=${info.env_timezone}` : '默认 UTC';
+  const envText = info.env_timezone ? `TZ=${info.env_timezone}` : t('sysModal.defaultUtc');
   formModal({
-    title: '编辑系统时区',
+    title: t('sysModal.editTimezoneTitle'),
     formId: 'sys-tz-form',
-    submitLabel: '保存配置',
+    submitLabel: t('sysModal.saveConfig'),
     fieldsHtml:
-      `<div class="mut txs">当前：<strong>${esc(info.timezone)}</strong>（${esc(envText)}）</div>` +
-      fieldHtml('m-tz-sel', '预设时区', selectHtml('m-tz-sel', tzOpts, initSel, 'input')) +
-      fieldHtml('m-tz-cust', '自定义 IANA 时区', hInp('m-tz-cust', 'text', `placeholder="如 Asia/Seoul" value="${esc(initCust)}"`, 'input mono')) +
+      `<div class="mut txs">${esc(t('sysModal.currentPrefix'))}<strong>${esc(info.timezone)}</strong>${esc(t('sysModal.paren', { text: envText }))}</div>` +
+      fieldHtml('m-tz-sel', t('sysModal.presetTimezone'), selectHtml('m-tz-sel', tzOpts, initSel, 'input')) +
+      fieldHtml('m-tz-cust', t('sysModal.customIanaLabel'), hInp('m-tz-cust', 'text', `placeholder="${esc(t('sysModal.customIanaPlaceholder'))}" value="${esc(initCust)}"`, 'input mono')) +
       (isOverridden ? `<div class="row re">${resetBtnHtml(true)}</div>` : ''),
     onMount(panel, close) {
       return ctx.mount(panel, close, 'timezone', () => {
@@ -197,10 +204,10 @@ function openTimezoneModal(info: SystemInfoDTO, ctx: SysModalCtx): void {
         const custVal = val(panel, '#m-tz-cust');
         const tz = selVal === '__custom__' || custVal ? custVal : selVal;
         if (!tz || !isValidTimeZone(tz)) {
-          toast('请输入有效的 IANA 时区', 'warn');
+          toast(t('sysModal.invalidIanaTz'), 'warn');
           return null;
         }
-        return { patch: { timezone: tz }, msg: '系统时区已更新' };
+        return { patch: { timezone: tz }, msg: t('sysModal.timezoneUpdated') };
       });
     },
   });
@@ -208,20 +215,20 @@ function openTimezoneModal(info: SystemInfoDTO, ctx: SysModalCtx): void {
 
 function openLogRetentionModal(info: SystemInfoDTO, ctx: SysModalCtx): void {
   const retDays = info.log_retention_days ?? 30;
-  const retText = retDays > 0 ? `${retDays} 天` : '不自动清理';
+  const retText = retDays > 0 ? t('settings.daysCount', { n: retDays }) : t('settings.noAutoCleanup');
   const isOverridden = info.log_retention_source === 'setting';
   const envText =
     info.env_log_retention_days != null
-      ? `CSLITE_LOG_RETENTION_DAYS=${info.env_log_retention_days} 天`
-      : '默认 30 天';
+      ? t('sysModal.envRetentionDays', { n: info.env_log_retention_days })
+      : t('sysModal.defaultRetentionDays');
   formModal({
-    title: '编辑日志保留策略',
+    title: t('sysModal.editRetentionTitle'),
     formId: 'sys-ret-form',
-    submitLabel: '保存配置',
+    submitLabel: t('sysModal.saveConfig'),
     fieldsHtml:
-      `<div class="mut txs">当前：<strong>${esc(retText)}</strong>（${esc(envText)}）</div>` +
-      fieldHtml('m-ret-val', '保留天数 (0–3650，0 不清理)', hInp('m-ret-val', 'number', `min="0" max="3650" step="1" required value="${retDays}"`, 'input mono num')) +
-      chipRowHtml([['0', '不清理'], ['7', '7天'], ['14', '14天'], ['30', '30天'], ['90', '90天']], isOverridden),
+      `<div class="mut txs">${esc(t('sysModal.currentPrefix'))}<strong>${esc(retText)}</strong>${esc(t('sysModal.paren', { text: envText }))}</div>` +
+      fieldHtml('m-ret-val', t('sysModal.retentionDaysLabel'), hInp('m-ret-val', 'number', `min="0" max="3650" step="1" required value="${retDays}"`, 'input mono num')) +
+      chipRowHtml([['0', t('sysModal.chipNoCleanup')], ['7', t('sysModal.chipDays', { n: 7 })], ['14', t('sysModal.chipDays', { n: 14 })], ['30', t('sysModal.chipDays', { n: 30 })], ['90', t('sysModal.chipDays', { n: 90 })]], isOverridden),
     onMount(panel, close) {
       return ctx.mount(panel, close, 'log_retention_days', () => bindPresetChips(panel, '#m-ret-val'));
     },
@@ -229,10 +236,10 @@ function openLogRetentionModal(info: SystemInfoDTO, ctx: SysModalCtx): void {
       return ctx.submit(panel, close, () => {
         const parsed = parseBoundedInt(val(panel, '#m-ret-val'), 0, 3650);
         if (parsed === null) {
-          toast('请输入 0–3650 之间的整数', 'warn');
+          toast(t('sysModal.intRangeWarn', { min: 0, max: 3650 }), 'warn');
           return null;
         }
-        return { patch: { log_retention_days: parsed }, msg: '日志保留策略已更新' };
+        return { patch: { log_retention_days: parsed }, msg: t('sysModal.retentionUpdated') };
       });
     },
   });
@@ -279,12 +286,12 @@ export function openSysEditModal(
         if (requestInFlight || !isAlive()) return;
         setInFlight(panel, true);
         try {
-          if (await savePatch({ [resetKey]: null }, '已恢复默认配置')) {
+          if (await savePatch({ [resetKey]: null }, t('sysModal.resetSuccess'))) {
             close();
           }
         } catch (err) {
           if (isAlive()) {
-            toast(err instanceof ApiError ? err.message : '恢复失败', 'err');
+            toast(err instanceof ApiError ? err.message : t('sysModal.resetFailed'), 'err');
           }
         } finally {
           if (!modalClosed) setInFlight(panel, false);
@@ -305,7 +312,7 @@ export function openSysEditModal(
         }
       } catch (err) {
         if (isAlive()) {
-          toast(err instanceof ApiError ? err.message : '操作失败', 'err');
+          toast(err instanceof ApiError ? err.message : t('sysModal.opFailed'), 'err');
         }
       } finally {
         if (!modalClosed) setInFlight(panel, false);

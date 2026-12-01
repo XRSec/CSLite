@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { t } from '../../i18n';
+import type { MessageKey } from '../../locales';
 import type { PollSlotState } from '../badges';
 
-const SLOT_LABELS: Record<PollSlotState, string> = {
-  ok: '轮询正常',
-  warn: '轮询延迟',
-  err: '未收到轮询',
-  empty: '尚未记录',
+const SLOT_KEYS: Record<PollSlotState, MessageKey> = {
+  ok: 'health.slotOk',
+  warn: 'health.slotWarn',
+  err: 'health.slotErr',
+  empty: 'health.slotEmpty',
 };
 
 const props = withDefaults(
@@ -22,8 +24,10 @@ const props = withDefaults(
     minDots?: number;
     defCap?: number;
   }>(),
-  { lg: false, label: '轮询健康状态', windowSec: 60, adaptive: true },
+  { lg: false, windowSec: 60, adaptive: true },
 );
+
+const ariaLabel = computed(() => props.label ?? t('health.pollAria'));
 
 const stripRef = ref<HTMLElement | null>(null);
 const cap = ref(props.defCap ?? (props.lg ? 48 : 24));
@@ -50,8 +54,8 @@ function tipFor(idx: number, s: PollSlotState): string {
   const ago = props.slots.length - 1 - idx;
   const sec = ago * winSec;
   const customLbl = props.labels?.[idx];
-  const when = customLbl || (ago === 0 ? '最近轮询窗口' : sec >= 60 ? `约 ${Math.round(sec / 60)} 分钟前` : `约 ${sec} 秒前`);
-  return `${when} · ${SLOT_LABELS[s]}`;
+  const when = customLbl || (ago === 0 ? t('health.recentWindow') : sec >= 60 ? t('health.approxMinAgo', { n: Math.round(sec / 60) }) : t('health.approxSecAgo', { n: sec }));
+  return `${when} · ${t(SLOT_KEYS[s])}`;
 }
 
 onMounted(() => {
@@ -70,7 +74,7 @@ onBeforeUnmount(() => ro?.disconnect());
 </script>
 
 <template>
-  <div ref="stripRef" class="up-strip" :class="{ 'up-lg': lg }" role="img" :aria-label="label">
+  <div ref="stripRef" class="up-strip" :class="{ 'up-lg': lg }" role="img" :aria-label="ariaLabel">
     <i
       v-for="(s, idx) in slots"
       :key="idx"

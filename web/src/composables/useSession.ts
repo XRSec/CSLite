@@ -1,6 +1,7 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue';
 import { UserRole, type UserDTO } from '../../../shared/types';
 import { ApiError, api, setSessionSignalGetter } from '../api';
+import { t } from '../i18n';
 import { clearFleetCache, loadCachedUser, saveCachedUser } from '../lib/fleet-cache';
 import { navigate } from '../router';
 import {
@@ -232,7 +233,7 @@ export async function logoutSession(): Promise<void> {
   if (!isSessionCurrent(epoch, uid)) {
     return;
   }
-  toast('已退出登录', 'info');
+  toast(t('session.signedOut'), 'info');
   wipeSessionState();
   authChecked = true;
   if (typeof window !== 'undefined') {
@@ -243,7 +244,7 @@ export async function logoutSession(): Promise<void> {
 export function handleUnauthorized(): void {
   const hadUser = state.user !== null;
   if (hadUser) {
-    toast('登录状态已过期，请重新登录', 'warn');
+    toast(t('session.expired'), 'warn');
     wipeSessionState();
     authChecked = true;
     if (typeof window !== 'undefined') {
@@ -282,7 +283,7 @@ export async function runGuardedMutation<T>(
     if (!isSessionCurrent(epoch, uid) || (opts?.isAlive && !opts.isAlive())) {
       return { ok: false, stale: true };
     }
-    toast(err instanceof ApiError ? err.message : (opts?.errorTitle ?? '操作失败'), 'err');
+    toast(err instanceof ApiError ? err.message : (opts?.errorTitle ?? t('common.opFailed')), 'err');
     return { ok: false };
   }
 }

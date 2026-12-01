@@ -4,6 +4,7 @@ import { setUnauthorizedHandler } from './api';
 import MobileDrawer from './components/vue/MobileDrawer.vue';
 import TopBar from './components/vue/TopBar.vue';
 import { handleUnauthorized, logoutSession, sessionEpoch } from './composables/useSession';
+import { t } from './i18n';
 import { icons } from './icons';
 import { routeState } from './router';
 import { state } from './state';
@@ -17,14 +18,14 @@ import LoginView from './views/LoginView.vue';
 import LogsView from './views/LogsView.vue';
 import SettingsView from './views/SettingsView.vue';
 
-const NAV_ITEMS: Array<[string, string, () => string]> = [
-  ['/overview', '总览', icons.overview],
-  ['/console', '批量执行', icons.console],
-  ['/groups', '分组', icons.groups],
-  ['/commands', '定时任务', icons.commands],
-  ['/logs', '日志', icons.logs],
-  ['/settings', '设置', icons.settings],
-];
+const navItems = computed<Array<[string, string, () => string]>>(() => [
+  ['/overview', t('nav.overview'), icons.overview],
+  ['/console', t('nav.console'), icons.console],
+  ['/groups', t('nav.groups'), icons.groups],
+  ['/commands', t('nav.commands'), icons.commands],
+  ['/logs', t('nav.logs'), icons.logs],
+  ['/settings', t('nav.settings'), icons.cog],
+]);
 
 const KEEP_ALIVE_VIEWS = [
   'DashboardView',
@@ -89,12 +90,12 @@ onBeforeUnmount(() => {
     }"
   >
     <TopBar
-      :nav-items="NAV_ITEMS"
+      :nav-items="navItems"
       @logout="void logoutSession()"
       @toggle-drawer="toggleDrawer(!state.mobileMenuOpen)"
     />
     <MobileDrawer
-      :nav-items="NAV_ITEMS"
+      :nav-items="navItems"
       @logout="void logoutSession()"
     />
     <main id="view-root" class="view-root">

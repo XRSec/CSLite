@@ -19,6 +19,7 @@ import { useCachedQuery } from '../composables/useCachedQuery';
 import { fleetDevices, fleetGroups, hydrateFleetFromCache, refreshFleet } from '../composables/useFleet';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { isSessionCurrent, runGuardedMutation, sessionEpoch } from '../composables/useSession';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { routeState } from '../router';
 import { copyText, state, toast } from '../state';
@@ -28,40 +29,40 @@ defineOptions({ name: 'CommandsView' });
 
 type TargetScope = 'devices' | 'groups' | 'all';
 
-const CRON_PRESETS: ReadonlyArray<readonly [string, string]> = [
-  ['每 5 分钟', '*/5 * * * *'],
-  ['每 15 分钟', '*/15 * * * *'],
-  ['每小时', '0 * * * *'],
-  ['每日 03:00', '0 3 * * *'],
-  ['每周日 02:00', '0 2 * * 0'],
-];
+const cronPresets = computed<ReadonlyArray<readonly [string, string]>>(() => [
+  [t('cmd.presetEvery5m'), '*/5 * * * *'],
+  [t('cmd.presetEvery15m'), '*/15 * * * *'],
+  [t('cmd.presetHourly'), '0 * * * *'],
+  [t('cmd.presetDaily3'), '0 3 * * *'],
+  [t('cmd.presetWeeklySun2'), '0 2 * * 0'],
+]);
 
-const TYPE_OPTS: Array<[string, string]> = [
-  ['', '全部定时任务'],
-  ['cron', 'Cron 周期'],
-  ['once', '一次性预约'],
-];
+const typeOpts = computed<Array<[string, string]>>(() => [
+  ['', t('cmd.typeAll')],
+  ['cron', t('cmd.typeCron')],
+  ['once', t('cmd.typeOnce')],
+]);
 
-const STATUS_OPTS: Array<[string, string]> = [
-  ['', '全部状态'],
-  ['pending', '等待中'],
-  ['running', '运行中'],
-  ['completed', '已完成'],
-  ['failed', '失败'],
-  ['paused', '已暂停'],
-  ['cancelled', '已取消'],
-];
+const statusOpts = computed<Array<[string, string]>>(() => [
+  ['', t('cmd.statusAll')],
+  ['pending', t('cmd.statusPending')],
+  ['running', t('cmd.statusRunning')],
+  ['completed', t('cmd.statusCompleted')],
+  ['failed', t('cmd.statusFailed')],
+  ['paused', t('cmd.statusPaused')],
+  ['cancelled', t('cmd.statusCancelled')],
+]);
 
-const CREATE_TYPE_OPTS: Array<[string, string]> = [
-  ['cron', 'Cron 周期'],
-  ['once', '一次性预约'],
-];
+const createTypeOpts = computed<Array<[string, string]>>(() => [
+  ['cron', t('cmd.typeCron')],
+  ['once', t('cmd.typeOnce')],
+]);
 
-const TARGET_SCOPE_TABS: ReadonlyArray<readonly [TargetScope, string]> = [
-  ['devices', '按主机'],
-  ['groups', '按分组'],
-  ['all', '全部主机'],
-];
+const targetScopeTabs = computed<ReadonlyArray<readonly [TargetScope, string]>>(() => [
+  ['devices', t('cmd.scopeDevices')],
+  ['groups', t('cmd.scopeGroups')],
+  ['all', t('cmd.scopeAll')],
+]);
 
 const search = ref('');
 const statusFilter = ref('');
@@ -151,7 +152,7 @@ const cmdQuery = useCachedQuery<CommandDTO[]>({
   onError: (err) => {
     if (!keepAlive.isActive.value) return;
     if (explicitRefresh || cmdQuery.data.value === undefined) {
-      toast(err instanceof ApiError ? err.message : '加载任务列表失败', 'err');
+      toast(err instanceof ApiError ? err.message : t('cmd.loadFailed'), 'err');
     }
   },
 });
@@ -208,9 +209,9 @@ async function handleAction(id: string, action: CommandAction): Promise<void> {
     await runGuardedMutation(() => api.updateCommandStatus(id, action), {
       isAlive: () => keepAlive.isActive.value,
       invalidatePrefixes: ['cmds', 'dash:cmds'],
-      errorTitle: `操作失败 (${action})`,
+      errorTitle: t('cmd.actionFailed', { action }),
       onSuccess: () => {
-        toast(`已执行操作: ${action}`, 'ok');
+        toast(t('cmd.actionDone', { action }), 'ok');
       },
     });
   } finally {
@@ -258,14 +259,17 @@ async function submitCreate(): Promise<void> {
     targetType = 'devices';
     targetIds = fleetDevices.value.map((d) => d.id);
     if (!targetIds.length) {
-      toast('暂无可用主机', 'warn');
+      toast(t('cmd.noAvailableHosts'), 'warn');
       return;
     }
   } else {
     targetType = createForm.targetScope;
     targetIds = Array.from(pickedTargets.value);
     if (!targetIds.length) {
-      toast(`请至少选择一个${targetType === 'devices' ? '主机' : '分组'}`, 'warn');
+      toast(
+        targetType === 'devices' ? t('cmd.selectAtLeastOneDevice') : t('cmd.selectAtLeastOneGroup'),
+        'warn',
+      );
       return;
     }
   }
@@ -300,10 +304,10 @@ async function submitCreate(): Promise<void> {
       {
         isAlive: () => keepAlive.isActive.value,
         invalidatePrefixes: ['cmds', 'dash:cmds'],
-        errorTitle: '操作失败',
+        errorTitle: t('cmd.opFailed'),
         onSuccess: () => {
           createOpen.value = false;
-          toast('任务已创建', 'ok');
+          toast(t('cmd.created'), 'ok');
         },
       },
     );
@@ -348,7 +352,7 @@ async function openInspectModal(id: string): Promise<void> {
     ) {
       return;
     }
-    inspectError.value = err instanceof ApiError ? err.message : '加载任务详情失败';
+    inspectError.value = err instanceof ApiError ? err.message : t('cmd.loadDetailFailed');
   } finally {
     if (seq === inspectSeq) inspectLoading.value = false;
   }
@@ -370,7 +374,7 @@ function exitCodeText(code: number | undefined | null, status?: string): string 
 }
 
 function copyOutput(raw?: string | null): void {
-  void copyText(stripAnsi(raw ?? ''), '已复制输出');
+  void copyText(stripAnsi(raw ?? ''), t('cmd.copiedOutput'));
 }
 
 function checkInspectQuery(): void {
@@ -390,15 +394,15 @@ function checkInspectQuery(): void {
   <div>
     <div class="page-head">
       <div>
-        <h2 class="page-title">定时任务</h2>
-        <div class="mut txs mt-1">Cron 周期与一次性预约调度</div>
+        <h2 class="page-title">{{ t('cmd.title') }}</h2>
+        <div class="mut txs mt-1">{{ t('cmd.subtitle') }}</div>
       </div>
       <div class="row gsm wrap">
         <button id="cmd-refresh" type="button" class="btn bsm bg" @click="void manualRefresh()">
-          <span style="display:contents" v-html="icons.refresh()" /> 刷新
+          <span style="display:contents" v-html="icons.refresh()" /> {{ t('cmd.refresh') }}
         </button>
         <button id="cmd-new" type="button" class="btn bsm bp" @click="openCreateModal">
-          <span style="display:contents" v-html="icons.plus()" /> 新建定时任务
+          <span style="display:contents" v-html="icons.plus()" /> {{ t('cmd.createBtn') }}
         </button>
       </div>
     </div>
@@ -411,19 +415,19 @@ function checkInspectQuery(): void {
             id="c-search"
             v-model="search"
             type="search"
-            placeholder="搜索定时任务…"
+            :placeholder="t('cmd.searchPlaceholder')"
             class="input input-pill ism"
           />
         </div>
         <CustomSelect
           id="c-type"
           v-model="typeFilter"
-          :options="TYPE_OPTS"
+          :options="typeOpts"
         />
         <CustomSelect
           id="c-status"
           v-model="statusFilter"
-          :options="STATUS_OPTS"
+          :options="statusOpts"
         />
       </div>
     </div>
@@ -433,44 +437,44 @@ function checkInspectQuery(): void {
         <table class="tbl tbl-r">
           <thead>
             <tr>
-              <th>任务</th>
-              <th>类型</th>
-              <th>调度</th>
-              <th>状态</th>
-              <th>下次执行</th>
-              <th>创建时间</th>
-              <th><span class="tr" style="display:block">操作</span></th>
+              <th>{{ t('cmd.colTask') }}</th>
+              <th>{{ t('cmd.colType') }}</th>
+              <th>{{ t('cmd.colSchedule') }}</th>
+              <th>{{ t('cmd.colStatus') }}</th>
+              <th>{{ t('cmd.colNextRun') }}</th>
+              <th>{{ t('cmd.colCreatedAt') }}</th>
+              <th><span class="tr" style="display:block">{{ t('cmd.colActions') }}</span></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="c in pagedCommands" :key="c.id">
-              <td data-lbl="任务">
+              <td :data-lbl="t('cmd.colTask')">
                 <div class="sxs">
                   <strong>{{ c.name }}</strong>
                   <div class="mut t2xs mono">{{ c.id }}</div>
                 </div>
               </td>
-              <td data-lbl="类型">
+              <td :data-lbl="t('cmd.colType')">
                 <span class="tag" :class="commandSourceMeta(c.type, c.name).cls">
                   {{ commandSourceMeta(c.type, c.name).label }}
                 </span>
               </td>
-              <td class="txs" data-lbl="调度">
+              <td class="txs" :data-lbl="t('cmd.colSchedule')">
                 <div v-if="c.type === 'cron'" class="sxs">
                   <div>{{ cronLabel(c.schedule) }}</div>
                   <div class="mut mono t2xs">{{ c.schedule }}</div>
                 </div>
                 <span v-else class="mono mut">
-                  {{ c.schedule ? formatDate(c.schedule) : '立即一次性' }}
+                  {{ c.schedule ? formatDate(c.schedule) : t('cmd.onceImmediate') }}
                 </span>
               </td>
-              <td data-lbl="状态">
+              <td :data-lbl="t('cmd.colStatus')">
                 <StatusBadge :status="c.status" />
               </td>
-              <td class="txs mut" data-lbl="下次执行">
+              <td class="txs mut" :data-lbl="t('cmd.colNextRun')">
                 {{ c.next_run ? formatRelativeZh(c.next_run) : '—' }}
               </td>
-              <td class="txs mut" data-lbl="创建时间">
+              <td class="txs mut" :data-lbl="t('cmd.colCreatedAt')">
                 {{ formatRelativeZh(c.created_at) }}
               </td>
               <td class="tr">
@@ -479,7 +483,7 @@ function checkInspectQuery(): void {
                     v-if="c.status === 'pending' || c.status === 'running'"
                     type="button"
                     class="btn bxs bg"
-                    title="暂停"
+                    :title="t('cmd.pause')"
                     :disabled="busyCmdId === c.id"
                     @click="void handleAction(c.id, 'pause')"
                     v-html="icons.pause()"
@@ -488,7 +492,7 @@ function checkInspectQuery(): void {
                     v-if="c.status === 'paused'"
                     type="button"
                     class="btn bxs bg tok"
-                    title="恢复"
+                    :title="t('cmd.resume')"
                     :disabled="busyCmdId === c.id"
                     @click="void handleAction(c.id, 'resume')"
                     v-html="icons.play()"
@@ -497,7 +501,7 @@ function checkInspectQuery(): void {
                     v-if="c.status === 'pending' || c.status === 'running' || c.status === 'paused'"
                     type="button"
                     class="btn bxs bg ter"
-                    title="取消"
+                    :title="t('cmd.cancel')"
                     :disabled="busyCmdId === c.id"
                     @click="void handleAction(c.id, 'cancel')"
                     v-html="icons.stop()"
@@ -507,7 +511,7 @@ function checkInspectQuery(): void {
                     class="btn bxs ba"
                     @click="void openInspectModal(c.id)"
                   >
-                    <span style="display:contents" v-html="icons.eye()" /> 详情
+                    <span style="display:contents" v-html="icons.eye()" /> {{ t('cmd.detail') }}
                   </button>
                 </div>
               </td>
@@ -516,7 +520,7 @@ function checkInspectQuery(): void {
         </table>
       </div>
       <div v-else class="emp-i mut">
-        {{ loading ? '正在加载定时任务…' : '暂无匹配的定时任务。' }}
+        {{ loading ? t('cmd.loading') : t('cmd.empty') }}
       </div>
       <PaginationBar
         v-model:page="page"
@@ -526,11 +530,11 @@ function checkInspectQuery(): void {
       />
     </div>
 
-    <AppModal :open="createOpen" title="新建定时任务" wide @close="createOpen = false">
+    <AppModal :open="createOpen" :title="t('cmd.createBtn')" wide @close="createOpen = false">
       <form id="ct-form" class="smd" @submit.prevent="void submitCreate()">
         <div class="grid-2">
           <div class="field">
-            <label for="ct-name">任务名称</label>
+            <label for="ct-name">{{ t('cmd.fieldName') }}</label>
             <input
               id="ct-name"
               v-model="createForm.name"
@@ -538,15 +542,15 @@ function checkInspectQuery(): void {
               type="text"
               required
               maxlength="100"
-              placeholder="夜间磁盘巡检"
+              :placeholder="t('cmd.fieldNamePlaceholder')"
             />
           </div>
           <div class="field">
-            <label for="ct-type">调度类型</label>
+            <label for="ct-type">{{ t('cmd.fieldType') }}</label>
             <CustomSelect
               id="ct-type"
               v-model="createForm.type"
-              :options="CREATE_TYPE_OPTS"
+              :options="createTypeOpts"
               size="full"
             />
           </div>
@@ -555,14 +559,14 @@ function checkInspectQuery(): void {
         <div v-if="createForm.type === 'cron'" id="ct-cron-box" class="card card-inset sxs">
           <div class="rb wrap gsm">
             <label class="label-sm" for="ct-schedule">
-              Cron (5 段 · {{ state.systemInfo?.timezone || 'UTC' }})
+              {{ t('cmd.cronLabel', { tz: state.systemInfo?.timezone || 'UTC' }) }}
             </label>
             <span id="ct-cron-preview" class="bdg bd-m">{{ cronLabel(createForm.schedule) }}</span>
           </div>
           <input id="ct-schedule" v-model="createForm.schedule" class="input mono" type="text" />
           <div class="row gxs wrap">
             <button
-              v-for="[lbl, expr] in CRON_PRESETS"
+              v-for="[lbl, expr] in cronPresets"
               :key="expr"
               type="button"
               class="chip"
@@ -575,7 +579,7 @@ function checkInspectQuery(): void {
         </div>
 
         <div v-else id="ct-once-box" class="field">
-          <label for="ct-once-at">执行时间 (ISO UTC)</label>
+          <label for="ct-once-at">{{ t('cmd.onceAtLabel') }}</label>
           <input
             id="ct-once-at"
             v-model="createForm.onceAt"
@@ -597,7 +601,7 @@ function checkInspectQuery(): void {
             />
           </div>
           <div class="field">
-            <label for="ct-timeout">超时(s)</label>
+            <label for="ct-timeout">{{ t('cmd.timeoutLabel') }}</label>
             <input
               id="ct-timeout"
               v-model.number="createForm.timeout"
@@ -610,7 +614,7 @@ function checkInspectQuery(): void {
         </div>
 
         <div class="field">
-          <label for="ct-content">执行脚本</label>
+          <label for="ct-content">{{ t('cmd.scriptLabel') }}</label>
           <textarea
             id="ct-content"
             v-model="createForm.content"
@@ -622,7 +626,7 @@ function checkInspectQuery(): void {
         </div>
 
         <div class="field">
-          <label for="ct-env">环境变量 (KEY=VALUE)</label>
+          <label for="ct-env">{{ t('cmd.envLabel') }}</label>
           <textarea
             id="ct-env"
             v-model="createForm.envText"
@@ -634,10 +638,10 @@ function checkInspectQuery(): void {
 
         <div class="field">
           <div class="rb mb-1">
-            <label>目标范围</label>
+            <label>{{ t('cmd.targetScope') }}</label>
             <div class="tabs tabs-sm">
               <button
-                v-for="[scope, lbl] in TARGET_SCOPE_TABS"
+                v-for="[scope, lbl] in targetScopeTabs"
                 :key="scope"
                 type="button"
                 class="tab-btn"
@@ -650,13 +654,13 @@ function checkInspectQuery(): void {
           </div>
 
           <div v-if="createForm.targetScope === 'all'" class="card card-inset txs mut">
-            将对当前全部 <strong class="num">{{ fleetDevices.length }}</strong> 台主机下发定时任务{{
-              fleetDevices.length ? '' : '（暂无可用主机）'
+            {{ t('cmd.allHostsPrefix') }}<strong class="num">{{ fleetDevices.length }}</strong>{{ t('cmd.allHostsSuffix') }}{{
+              fleetDevices.length ? '' : t('cmd.allHostsEmptyNote')
             }}
           </div>
           <div v-else id="ct-targets" class="target-list max-h-180">
             <template v-if="createForm.targetScope === 'devices'">
-              <div v-if="!fleetDevices.length" class="mut txs p-2">暂无可用主机</div>
+              <div v-if="!fleetDevices.length" class="mut txs p-2">{{ t('cmd.noAvailableHosts') }}</div>
               <label
                 v-for="d in fleetDevices"
                 :key="d.id"
@@ -676,7 +680,7 @@ function checkInspectQuery(): void {
               </label>
             </template>
             <template v-else>
-              <div v-if="!fleetGroups.length" class="mut txs p-2">暂无可用分组</div>
+              <div v-if="!fleetGroups.length" class="mut txs p-2">{{ t('cmd.noAvailableGroups') }}</div>
               <label
                 v-for="g in fleetGroups"
                 :key="g.id"
@@ -691,7 +695,7 @@ function checkInspectQuery(): void {
                 />
                 <div class="rb flex-1">
                   <strong>{{ g.name }}</strong>
-                  <span class="mut txs mono">{{ g.device_count }} 台</span>
+                  <span class="mut txs mono">{{ t('cmd.groupHostCount', { count: g.device_count }) }}</span>
                 </div>
               </label>
             </template>
@@ -699,21 +703,21 @@ function checkInspectQuery(): void {
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn bg" :disabled="createSubmitting" @click="createOpen = false">取消</button>
+        <button type="button" class="btn bg" :disabled="createSubmitting" @click="createOpen = false">{{ t('cmd.cancel') }}</button>
         <button type="submit" form="ct-form" class="btn bp" :disabled="createSubmitting">
-          {{ createSubmitting ? '创建中…' : '创建定时任务' }}
+          {{ createSubmitting ? t('cmd.creating') : t('cmd.createSubmit') }}
         </button>
       </template>
     </AppModal>
 
     <AppModal
       :open="inspectOpen"
-      :title="`任务执行详情 — ${inspectId}`"
+      :title="t('cmd.inspectTitle', { id: inspectId })"
       wide
       @close="closeInspectModal"
     >
       <div v-if="inspectLoading" class="ld-b">
-        <span class="spinner" /> 加载中…
+        <span class="spinner" /> {{ t('cmd.loadingShort') }}
       </div>
       <div v-else-if="inspectError" class="alert alert-err">
         {{ inspectError }}
@@ -721,11 +725,11 @@ function checkInspectQuery(): void {
       <div v-else-if="inspectDetail" class="smd">
         <div class="info-grid">
           <div>
-            <span class="mut t2xs">任务名称</span>
+            <span class="mut t2xs">{{ t('cmd.fieldName') }}</span>
             <div class="mt-1"><strong>{{ inspectDetail.name }}</strong></div>
           </div>
           <div>
-            <span class="mut t2xs">类型 / 状态</span>
+            <span class="mut t2xs">{{ t('cmd.typeAndStatus') }}</span>
             <div class="mt-1">
               <div class="row gxs">
                 <span class="tag" :class="commandSourceMeta(inspectDetail.type, inspectDetail.name).cls">
@@ -736,7 +740,7 @@ function checkInspectQuery(): void {
             </div>
           </div>
           <div>
-            <span class="mut t2xs">调度计划</span>
+            <span class="mut t2xs">{{ t('cmd.schedulePlan') }}</span>
             <div class="mt-1">
               <span class="mono txs">
                 {{
@@ -744,13 +748,13 @@ function checkInspectQuery(): void {
                     ? cronLabel(inspectDetail.schedule)
                     : inspectDetail.schedule
                       ? formatDate(inspectDetail.schedule)
-                      : '立即一次性'
+                      : t('cmd.onceImmediate')
                 }}
               </span>
             </div>
           </div>
           <div>
-            <span class="mut t2xs">超时 / Shell</span>
+            <span class="mut t2xs">{{ t('cmd.timeoutAndShell') }}</span>
             <div class="mt-1">
               <span class="mono txs">{{ inspectDetail.timeout }}s · {{ inspectDetail.shell || 'auto' }}</span>
             </div>
@@ -758,13 +762,13 @@ function checkInspectQuery(): void {
         </div>
 
         <div>
-          <div class="mut txs mb-1">命令脚本</div>
+          <div class="mut txs mb-1">{{ t('cmd.cmdScript') }}</div>
           <pre class="code-pre"><code>{{ inspectDetail.content }}</code></pre>
         </div>
 
         <div>
-          <div class="mut txs mb-1">执行历史 ({{ inspectExecs.length }})</div>
-          <div v-if="!inspectExecs.length" class="mut txs">暂无执行记录。</div>
+          <div class="mut txs mb-1">{{ t('cmd.execHistory', { count: inspectExecs.length }) }}</div>
+          <div v-if="!inspectExecs.length" class="mut txs">{{ t('cmd.noExecHistory') }}</div>
           <div v-else class="ssm">
             <div v-for="ex in inspectExecs" :key="ex.id" class="card card-inset sxs">
               <div class="rb wrap gxs">
@@ -795,7 +799,7 @@ function checkInspectQuery(): void {
                       <button
                         type="button"
                         class="btn b2x bg"
-                        title="复制输出"
+                        :title="t('cmd.copyOutput')"
                         @click.stop="copyOutput(dr.output)"
                         v-html="icons.copy()"
                       />
@@ -804,12 +808,12 @@ function checkInspectQuery(): void {
                         class="btn b2x bg"
                         :href="logDownloadUrl(dr.result_id ?? dr.id, dr.log_url)!"
                         download
-                        title="下载日志"
+                        :title="t('cmd.downloadLog')"
                         v-html="icons.download()"
                       />
                     </div>
                   </div>
-                  <pre class="term-pre host-pre"><template v-if="stripAnsi(dr.output ?? '')">{{ stripAnsi(dr.output ?? '') }}</template><span v-else class="mut">{{ isTerminalExecStatus(dr.status) ? '(无输出)' : '等待探针返回…' }}</span></pre>
+                  <pre class="term-pre host-pre"><template v-if="stripAnsi(dr.output ?? '')">{{ stripAnsi(dr.output ?? '') }}</template><span v-else class="mut">{{ isTerminalExecStatus(dr.status) ? t('cmd.noOutput') : t('cmd.waitingOutput') }}</span></pre>
                 </div>
               </div>
             </div>
@@ -817,7 +821,7 @@ function checkInspectQuery(): void {
         </div>
       </div>
       <template #footer>
-        <button type="button" class="btn bg" @click="closeInspectModal">关闭</button>
+        <button type="button" class="btn bg" @click="closeInspectModal">{{ t('cmd.close') }}</button>
       </template>
     </AppModal>
   </div>

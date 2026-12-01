@@ -1,5 +1,7 @@
 # CSLite MCP Server (`cslite-mcp`)
 
+> Full documentation (Chinese & architecture context): [`docs/reference/mcp-and-skills.md`](../docs/reference/mcp-and-skills.md)
+
 Control remote nodes (Colab containers, VPS, OpenWrt routers, macOS/Windows hosts) through a CSLite control plane using an unbound management API key.
 
 ## 1. Prerequisites

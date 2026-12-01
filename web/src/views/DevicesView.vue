@@ -13,6 +13,7 @@ import { useHealthHistory } from '../composables/useHealthHistory';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { isSessionCurrent, runGuardedMutation, sessionEpoch } from '../composables/useSession';
 import { ensureSystemInfo, pollSchedule } from '../composables/useSystemInfo';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { loadUserPref, saveUserPref } from '../lib/fleet-cache';
 import { navigate } from '../router';
@@ -26,19 +27,19 @@ type OptCol = 'ip' | 'groups' | 'metrics';
 const DEV_COLS_PREF_KEY = 'dev_cols';
 const BULK_GROUP_CHUNK_SIZE = 4;
 const VALID_OPT_COLS = new Set<OptCol>(['ip', 'groups', 'metrics']);
-const OPT_COL_DEFS: Array<[OptCol, string]> = [
-  ['ip', 'IP 地址'],
-  ['groups', '分组'],
-  ['metrics', '资源负载'],
-];
+const optColDefs = computed<Array<[OptCol, string]>>(() => [
+  ['ip', t('dev.colIpAddr')],
+  ['groups', t('dev.colGroups')],
+  ['metrics', t('dev.colMetrics')],
+]);
 
-const STATUS_OPTS: Array<[string, string]> = [
-  ['', '全部状态'],
-  ['online', '在线'],
-  ['busy', '执行中'],
-  ['offline', '已离线'],
-];
-const PLAT_FILTER_OPTS: Array<[string, string]> = [['', '全部平台'], ...PLAT_OPTS];
+const statusOpts = computed<Array<[string, string]>>(() => [
+  ['', t('dev.statusAll')],
+  ['online', t('dev.statusOnline')],
+  ['busy', t('dev.statusBusy')],
+  ['offline', t('dev.statusOffline')],
+]);
+const platFilterOpts = computed<Array<[string, string]>>(() => [['', t('dev.platAll')], ...PLAT_OPTS]);
 const EDIT_PLAT_OPTS: Array<[string, string]> = [...PLAT_OPTS, ['unix', 'UNIX'], ['other', 'Other']];
 
 function parseDevCols(raw: string | null): Set<OptCol> {
@@ -186,13 +187,13 @@ const sched = pollSchedule;
 const hasSystemInfo = computed(() => Boolean(state.systemInfo));
 
 const grpOpts = computed<Array<[string, string]>>(() => [
-  ['', '全部分组'],
-  ['__none__', '未分组'],
+  ['', t('dev.grpAll')],
+  ['__none__', t('dev.grpNone')],
   ...groups.value.map((g): [string, string] => [g.id, g.name]),
 ]);
 const bulkGrpOpts = computed<Array<[string, string]>>(() => [
-  ['', '加入分组…'],
-  ['__none__', '清空所有分组'],
+  ['', t('dev.bulkGrpPh')],
+  ['__none__', t('dev.bulkGrpClear')],
   ...groups.value.map((g): [string, string] => [g.id, g.name]),
 ]);
 
@@ -222,9 +223,9 @@ const allExpanded = computed(
   () => filteredDevices.value.length > 0 && filteredDevices.value.every((d) => expandedIds.has(d.id)),
 );
 
-const deleteModalTitle = computed(() => (deleteMode.value === 'batch' ? '确认批量删除' : '删除主机'));
+const deleteModalTitle = computed(() => (deleteMode.value === 'batch' ? t('dev.confirmBatchDel') : t('dev.delHost')));
 const deleteConfirmLabel = computed(() =>
-  deleteMode.value === 'batch' ? `删除 ${deleteBatchIds.value.length} 台主机` : '确认删除',
+  deleteMode.value === 'batch' ? t('dev.delNHosts', { count: deleteBatchIds.value.length }) : t('dev.confirmDel'),
 );
 
 function groupName(gid?: string | null): string {
@@ -255,7 +256,7 @@ async function loadData(silent = false, forceFull = false, seqOverride?: number)
     }
   } catch (err) {
     if (!silent && !keepAlive.isStale(seq) && isSessionCurrent(epoch, uid)) {
-      toast(err instanceof ApiError ? err.message : '加载主机列表失败', 'err');
+      toast(err instanceof ApiError ? err.message : t('dev.loadErr'), 'err');
     }
   }
 }
@@ -357,7 +358,7 @@ async function submitAddDevice(): Promise<void> {
         invalidatePrefixes: ['dash:1h:'],
         onSuccess: async () => {
           addModalOpen.value = false;
-          toast(`主机 "${name}" 已创建`, 'ok');
+          toast(t('dev.createdToast', { name }), 'ok');
           await loadData(true);
         },
       },
@@ -406,7 +407,7 @@ async function submitEditDevice(): Promise<void> {
         invalidatePrefixes: ['dash:1h:', `dev:${dev.id}:`],
         onSuccess: async () => {
           editModalOpen.value = false;
-          toast('主机信息已更新', 'ok');
+          toast(t('dev.updatedToast'), 'ok');
           await loadData(false);
         },
       },
@@ -457,7 +458,7 @@ async function submitDelete(): Promise<void> {
             selected.delete(dev.id);
             expandedIds.delete(dev.id);
             deleteModalOpen.value = false;
-            toast(`已删除主机 ${dev.name}`, 'ok');
+            toast(t('dev.deletedToast', { name: dev.name }), 'ok');
             await loadData(false);
           },
         },
@@ -472,7 +473,7 @@ async function submitDelete(): Promise<void> {
             selected.clear();
             for (const id of ids) expandedIds.delete(id);
             deleteModalOpen.value = false;
-            toast(`已删除 ${ids.length} 台主机`, 'ok');
+            toast(t('dev.batchDeletedToast', { count: ids.length }), 'ok');
             await loadData(false);
           },
         },
@@ -515,7 +516,7 @@ async function applyBulkGroup(): Promise<void> {
   if (!ids.length || bulkApplying.value) return;
   const gid = bulkGroupTarget.value;
   if (!gid) {
-    toast('请先选择目标分组', 'warn');
+    toast(t('dev.selectGrpWarn'), 'warn');
     return;
   }
   const seq = keepAlive.viewSeq.value;
@@ -531,20 +532,20 @@ async function applyBulkGroup(): Promise<void> {
           const res = await clearGroupsChunked(ids, isCurrent);
           if (res.aborted) return res;
           if (res.succeeded === 0 && res.failed > 0) {
-            throw res.firstError ?? new Error('分组分配失败');
+            throw res.firstError ?? new Error(t('dev.assignGrpErr'));
           }
           return res;
         },
         {
           isAlive: isCurrent,
-          errorTitle: '分组分配失败',
+          errorTitle: t('dev.assignGrpErr'),
           onSuccess: async (res) => {
             if (res.aborted) return;
             if (res.failed > 0) {
-              toast(`已清空 ${res.succeeded} 台主机分组，${res.failed} 台失败`, 'warn');
+              toast(t('dev.clearedGrpPartial', { ok: res.succeeded, fail: res.failed }), 'warn');
             } else {
               bulkGroupTarget.value = '';
-              toast(`已清空 ${res.succeeded} 台主机的分组`, 'ok');
+              toast(t('dev.clearedGrpOk', { ok: res.succeeded }), 'ok');
             }
             await loadData(false);
           },
@@ -555,10 +556,10 @@ async function applyBulkGroup(): Promise<void> {
         () => api.assignGroupDevices(gid, ids),
         {
           isAlive: isCurrent,
-          errorTitle: '分组分配失败',
+          errorTitle: t('dev.assignGrpErr'),
           onSuccess: async () => {
             bulkGroupTarget.value = '';
-            toast(`已将 ${ids.length} 台主机加入分组`, 'ok');
+            toast(t('dev.assignedGrpOk', { count: ids.length }), 'ok');
             await loadData(false);
           },
         },
@@ -592,14 +593,14 @@ function openBulkUpgrade(): void {
             v-model="search"
             class="input input-pill ism"
             type="search"
-            placeholder="搜索主机名 / IP / ID..."
+            :placeholder="t('dev.searchPh')"
           >
         </div>
-        <CustomSelect id="f-platform" v-model="platformFilter" :options="PLAT_FILTER_OPTS" />
+        <CustomSelect id="f-platform" v-model="platformFilter" :options="platFilterOpts" />
         <CustomSelect id="f-group" v-model="groupFilter" :options="grpOpts" />
-        <CustomSelect id="f-status" v-model="statusFilter" :options="STATUS_OPTS" />
+        <CustomSelect id="f-status" v-model="statusFilter" :options="statusOpts" />
         <span id="dev-count-pill" class="count-pill num">
-          共 {{ filteredDevices.length }}<template v-if="filteredDevices.length !== devices.length"> / {{ devices.length }}</template> 台主机 · <span class="tok">{{ onlineCount }} 在线</span>
+          {{ t('dev.countPrefix') }}{{ filteredDevices.length }}<template v-if="filteredDevices.length !== devices.length"> / {{ devices.length }}</template>{{ t('dev.countHosts') }}<span class="tok">{{ t('dev.countOnline', { count: onlineCount }) }}</span>
         </span>
         <div class="row gxs ml-auto">
           <button
@@ -609,7 +610,7 @@ function openBulkUpgrade(): void {
             class="btn bsm bg"
             @click="toggleAllExpanded"
           >
-            {{ allExpanded ? '收起全部' : '展开全部' }}
+            {{ allExpanded ? t('dev.collapseAll') : t('dev.expandAll') }}
           </button>
           <div class="col-pick">
             <button
@@ -619,17 +620,17 @@ function openBulkUpgrade(): void {
               class="btn bsm bg"
               aria-haspopup="true"
               :aria-expanded="colsOpen ? 'true' : 'false'"
-              title="自定义显示列"
+              :title="t('dev.customColsTip')"
               @click.stop="colsOpen = !colsOpen"
             >
               <span style="display:inline-flex" v-html="icons.settings()" />
-              <span>表头</span>
+              <span>{{ t('dev.colsBtn') }}</span>
             </button>
             <div v-if="colsOpen" id="dev-cols-pop" ref="colsPopRef" class="csel-pop col-pop">
-              <div class="col-pop-hd">自定义表头列</div>
-              <label class="col-opt dis"><input type="checkbox" checked disabled><span>主机</span></label>
-              <label class="col-opt dis"><input type="checkbox" checked disabled><span>轮询健康值</span></label>
-              <label v-for="[k, lbl] in OPT_COL_DEFS" :key="k" class="col-opt">
+              <div class="col-pop-hd">{{ t('dev.customColsTitle') }}</div>
+              <label class="col-opt dis"><input type="checkbox" checked disabled><span>{{ t('dev.colHost') }}</span></label>
+              <label class="col-opt dis"><input type="checkbox" checked disabled><span>{{ t('dev.colHealth') }}</span></label>
+              <label v-for="[k, lbl] in optColDefs" :key="k" class="col-opt">
                 <input
                   type="checkbox"
                   class="col-vis-chk"
@@ -639,19 +640,19 @@ function openBulkUpgrade(): void {
                 >
                 <span>{{ lbl }}</span>
               </label>
-              <label class="col-opt dis"><input type="checkbox" checked disabled><span>操作</span></label>
+              <label class="col-opt dis"><input type="checkbox" checked disabled><span>{{ t('dev.colActions') }}</span></label>
             </div>
           </div>
           <button
             id="dev-refresh"
             type="button"
             class="btn bsm bg"
-            title="刷新列表"
+            :title="t('dev.refreshTip')"
             :disabled="fleetSyncing"
             @click="void loadData(false, true)"
           >
             <span style="display:inline-flex" v-html="icons.refresh()" />
-            <span>刷新</span>
+            <span>{{ t('dash.refresh') }}</span>
           </button>
           <button
             id="btn-add-device"
@@ -660,13 +661,13 @@ function openBulkUpgrade(): void {
             @click="openAddDeviceModal"
           >
             <span style="display:inline-flex" v-html="icons.plus()" />
-            <span>绑定主机</span>
+            <span>{{ t('dev.bindHost') }}</span>
           </button>
         </div>
       </div>
 
       <div v-if="selected.size > 0" class="bulk-bar">
-        <span class="tsm">已选 <strong class="num">{{ selected.size }}</strong> 台主机</span>
+        <span class="tsm">{{ t('dev.selectedPrefix') }}<strong class="num">{{ selected.size }}</strong>{{ t('dev.selectedSuffix') }}</span>
         <div class="row gxs wrap">
           <CustomSelect id="bulk-grp-sel" v-model="bulkGroupTarget" :options="bulkGrpOpts" size="xs" />
           <button
@@ -676,21 +677,21 @@ function openBulkUpgrade(): void {
             :disabled="bulkApplying"
             @click="void applyBulkGroup()"
           >
-            应用分组
+            {{ t('dev.applyGrp') }}
           </button>
           <button id="bulk-console" type="button" class="btn bxs ba" @click="openBulkConsole">
             <span style="display:inline-flex" v-html="icons.console()" />
-            <span>批量执行</span>
+            <span>{{ t('dash.batchExec') }}</span>
           </button>
           <button id="bulk-upgrade" type="button" class="btn bxs bg" @click="openBulkUpgrade">
             <span style="display:inline-flex" v-html="icons.download()" />
-            <span>批量升级</span>
+            <span>{{ t('dev.batchUpgrade') }}</span>
           </button>
           <button id="bulk-delete" type="button" class="btn bxs be" @click="openBulkDeleteModal">
             <span style="display:inline-flex" v-html="icons.trash()" />
-            <span>批量删除</span>
+            <span>{{ t('dev.batchDel') }}</span>
           </button>
-          <button id="bulk-clear" type="button" class="btn bxs bg" @click="selected.clear()">清空</button>
+          <button id="bulk-clear" type="button" class="btn bxs bg" @click="selected.clear()">{{ t('dev.clear') }}</button>
         </div>
       </div>
     </div>
@@ -706,16 +707,16 @@ function openBulkUpgrade(): void {
                   type="checkbox"
                   :checked="allChecked"
                   :indeterminate="someChecked && !allChecked"
-                  aria-label="全选"
+                  :aria-label="t('dev.selectAll')"
                   @change="toggleAllSelected(($event.target as HTMLInputElement).checked)"
                 >
               </th>
-              <th class="col-host">主机</th>
-              <th class="col-health">轮询健康值</th>
+              <th class="col-host">{{ t('dev.colHost') }}</th>
+              <th class="col-health">{{ t('dev.colHealth') }}</th>
               <th v-if="showIp" class="col-ip">IP</th>
-              <th v-if="showGroups">分组</th>
-              <th v-if="showMetrics">资源负载</th>
-              <th class="col-act"><span class="tr" style="display:block">操作</span></th>
+              <th v-if="showGroups">{{ t('dev.colGroups') }}</th>
+              <th v-if="showMetrics">{{ t('dev.colMetrics') }}</th>
+              <th class="col-act"><span class="tr" style="display:block">{{ t('dev.colActions') }}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -750,29 +751,29 @@ function openBulkUpgrade(): void {
       <div v-else class="emp-box">
         <template v-if="devices.length === 0">
           <div class="emp-ico" v-html="icons.devices()" />
-          <h3>暂无纳管主机</h3>
-          <p class="mut tsm">绑定首台设备，开启实时监控与远程终端。</p>
+          <h3>{{ t('dev.emptyTitle') }}</h3>
+          <p class="mut tsm">{{ t('dev.emptyDesc') }}</p>
           <div class="mt-3">
             <button id="emp-add-device" type="button" class="btn bp" @click="openAddDeviceModal">
               <span style="display:inline-flex" v-html="icons.plus()" />
-              <span>绑定主机</span>
+              <span>{{ t('dev.bindHost') }}</span>
             </button>
           </div>
         </template>
         <template v-else>
-          <h3>无匹配主机</h3>
-          <p class="mut tsm">请调整搜索或筛选条件。</p>
+          <h3>{{ t('dev.noMatchTitle') }}</h3>
+          <p class="mut tsm">{{ t('dev.noMatchDesc') }}</p>
           <div class="mt-2">
-            <button id="emp-clear-filter" type="button" class="btn bsm bg" @click="clearFilters">清除筛选</button>
+            <button id="emp-clear-filter" type="button" class="btn bsm bg" @click="clearFilters">{{ t('dev.clearFilters') }}</button>
           </div>
         </template>
       </div>
     </div>
 
-    <AppModal :open="addModalOpen" title="绑定主机" @close="addModalOpen = false">
+    <AppModal :open="addModalOpen" :title="t('dev.bindHost')" @close="addModalOpen = false">
       <form id="add-dev-form" class="smd" @submit.prevent="void submitAddDevice()">
         <div class="field">
-          <label for="dev-name">主机名称</label>
+          <label for="dev-name">{{ t('dev.hostName') }}</label>
           <input
             id="dev-name"
             v-model="addForm.name"
@@ -780,17 +781,17 @@ function openBulkUpgrade(): void {
             type="text"
             required
             maxlength="100"
-            placeholder="例如 openwrt-edge-01"
+            :placeholder="t('dev.hostNamePh')"
           >
         </div>
         <div class="field">
-          <label for="dev-plat">目标平台家族</label>
+          <label for="dev-plat">{{ t('dev.targetPlatFamily') }}</label>
           <CustomSelect id="dev-plat" v-model="addForm.platform" :options="ADD_PLAT_OPTS" size="full" />
         </div>
         <div class="field">
-          <label>所属分组 (可多选)</label>
+          <label>{{ t('dev.belongGrps') }}</label>
           <div class="grp-picker">
-            <span v-if="!groups.length" class="mut txs">暂无分组（可在“分组”页创建）</span>
+            <span v-if="!groups.length" class="mut txs">{{ t('dev.noGrpsHint') }}</span>
             <label
               v-for="g in groups"
               :key="g.id"
@@ -810,31 +811,31 @@ function openBulkUpgrade(): void {
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn bg" @click="addModalOpen = false">取消</button>
+        <button type="button" class="btn bg" @click="addModalOpen = false">{{ t('dev.cancel') }}</button>
         <button type="submit" form="add-dev-form" class="btn bp" :disabled="addSubmitting">
-          {{ addSubmitting ? '创建中…' : '创建并获取安装指令' }}
+          {{ addSubmitting ? t('dev.creating') : t('dev.createAndGetInstall') }}
         </button>
       </template>
     </AppModal>
 
     <AppModal
       :open="editModalOpen"
-      :title="editTarget ? `编辑主机 — ${editTarget.name}` : '编辑主机'"
+      :title="editTarget ? t('dev.editHostTitle', { name: editTarget.name }) : t('dev.editHost')"
       @close="editModalOpen = false"
     >
       <form id="edit-dev-form" class="smd" @submit.prevent="void submitEditDevice()">
         <div class="field">
-          <label for="ed-name">主机名称</label>
+          <label for="ed-name">{{ t('dev.hostName') }}</label>
           <input id="ed-name" v-model="editForm.name" class="input" type="text" required>
         </div>
         <div class="field">
-          <label for="ed-plat">平台类型</label>
+          <label for="ed-plat">{{ t('dev.platType') }}</label>
           <CustomSelect id="ed-plat" v-model="editForm.platform" :options="EDIT_PLAT_OPTS" size="full" />
         </div>
         <div class="field">
-          <label>所属分组 (可多选)</label>
+          <label>{{ t('dev.belongGrps') }}</label>
           <div class="grp-picker">
-            <span v-if="!groups.length" class="mut txs">暂无分组（可在“分组”页创建）</span>
+            <span v-if="!groups.length" class="mut txs">{{ t('dev.noGrpsHint') }}</span>
             <label
               v-for="g in groups"
               :key="g.id"
@@ -854,22 +855,22 @@ function openBulkUpgrade(): void {
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn bg" @click="editModalOpen = false">取消</button>
+        <button type="button" class="btn bg" @click="editModalOpen = false">{{ t('dev.cancel') }}</button>
         <button type="submit" form="edit-dev-form" class="btn bp" :disabled="editSubmitting">
-          {{ editSubmitting ? '保存中…' : '保存修改' }}
+          {{ editSubmitting ? t('dev.saving') : t('dev.saveChanges') }}
         </button>
       </template>
     </AppModal>
 
     <AppModal :open="deleteModalOpen" :title="deleteModalTitle" @close="deleteModalOpen = false">
       <p v-if="deleteMode === 'single' && deleteSingleTarget">
-        确定移除主机 <strong>{{ deleteSingleTarget.name }}</strong> (<span class="mono">{{ deleteSingleTarget.id }}</span>) 吗？
+        {{ t('dev.confirmDelSinglePre') }}<strong>{{ deleteSingleTarget.name }}</strong> (<span class="mono">{{ deleteSingleTarget.id }}</span>){{ t('dev.confirmDelSinglePost') }}
       </p>
       <p v-else-if="deleteMode === 'batch'">
-        确定删除已选的 <strong>{{ deleteBatchIds.length }}</strong> 台主机吗？此操作不可撤销。
+        {{ t('dev.confirmDelBatchPre') }}<strong>{{ deleteBatchIds.length }}</strong>{{ t('dev.confirmDelBatchPost') }}
       </p>
       <template #footer>
-        <button type="button" class="btn bg" :disabled="deleteSubmitting" @click="deleteModalOpen = false">取消</button>
+        <button type="button" class="btn bg" :disabled="deleteSubmitting" @click="deleteModalOpen = false">{{ t('dev.cancel') }}</button>
         <button type="button" class="btn be" :disabled="deleteSubmitting" @click="void submitDelete()">
           {{ deleteConfirmLabel }}
         </button>

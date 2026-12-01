@@ -1,5 +1,6 @@
 import { reactive } from 'vue';
 import type { DeviceDTO, DeviceMetrics, GroupDTO, SystemInfoDTO, UserDTO } from '../../shared/types';
+import { t } from './i18n';
 import { clampPercent, esc, getMemoryPercent, isValidTimeZone, setActiveTimeZone } from './utils';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
@@ -117,9 +118,9 @@ export function resolveTheme(mode: ThemeMode): ResolvedTheme {
 }
 
 export function themeLabel(mode: ThemeMode): string {
-  if (mode === 'light') return '浅色';
-  if (mode === 'system') return '跟随系统';
-  return '深色';
+  if (mode === 'light') return t('theme.light');
+  if (mode === 'system') return t('theme.system');
+  return t('theme.dark');
 }
 
 function tabStorageKey(): string | null {
@@ -410,7 +411,7 @@ export function toast(message: string, kind: ToastKind = 'info', dedupeKey?: str
   if (!existing) {
     el.setAttribute('role', 'status');
     if (dedupeKey) el.dataset.toastKey = dedupeKey;
-    el.innerHTML = `<span class="dot toast-dot"></span><span class="toast-msg">${esc(message)}</span><button type="button" class="toast-close" aria-label="关闭">×</button>`;
+    el.innerHTML = `<span class="dot toast-dot"></span><span class="toast-msg">${esc(message)}</span><button type="button" class="toast-close" aria-label="${esc(t('common.close'))}">×</button>`;
   } else {
     const prevTimer = toastTimers.get(el);
     if (prevTimer) clearTimeout(prevTimer);
@@ -458,7 +459,7 @@ export function openModal(opts: ModalOptions): void {
   const prevFocus = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
 
   root.innerHTML =
-    `<div class="m-bg" data-modal-backdrop><div class="m-pan ${opts.wide ? 'm-wd' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-ttl" tabindex="-1"><div class="m-hd"><h3 class="m-ttl" id="modal-ttl">${esc(opts.title)}</h3><button type="button" class="bic" data-modal-close aria-label="关闭">×</button></div><div class="m-bd">${opts.bodyHtml}</div>${opts.footerHtml ? `<div class="m-ft">${opts.footerHtml}</div>` : ''}</div></div>`;
+    `<div class="m-bg" data-modal-backdrop><div class="m-pan ${opts.wide ? 'm-wd' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-ttl" tabindex="-1"><div class="m-hd"><h3 class="m-ttl" id="modal-ttl">${esc(opts.title)}</h3><button type="button" class="bic" data-modal-close aria-label="${esc(t('common.close'))}">×</button></div><div class="m-bd">${opts.bodyHtml}</div>${opts.footerHtml ? `<div class="m-ft">${opts.footerHtml}</div>` : ''}</div></div>`;
 
   const panel = root.querySelector('.m-pan') as HTMLElement;
   const focusableSel =
@@ -526,11 +527,12 @@ export function openModal(opts: ModalOptions): void {
 
 // Clipboard Helper
 
-export async function copyText(text: string, label = '已复制到剪贴板', dedupeKey?: string): Promise<void> {
+export async function copyText(text: string, label?: string, dedupeKey?: string): Promise<void> {
+  const okMsg = label ?? t('common.copied');
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
-      toast(label, 'ok', dedupeKey);
+      toast(okMsg, 'ok', dedupeKey);
       return;
     }
   } catch {
@@ -544,9 +546,9 @@ export async function copyText(text: string, label = '已复制到剪贴板', de
   ta.select();
   try {
     document.execCommand('copy');
-    toast(label, 'ok', dedupeKey);
+    toast(okMsg, 'ok', dedupeKey);
   } catch {
-    toast('复制失败，请手动复制', 'err', dedupeKey);
+    toast(t('common.copyFailed'), 'err', dedupeKey);
   } finally {
     ta.remove();
   }

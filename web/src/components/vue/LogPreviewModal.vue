@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { AuditLogDTO, CommandLogDTO, DeviceLogDTO } from '../../../../shared/types';
+import { t } from '../../i18n';
 import { icons } from '../../icons';
 import { copyText } from '../../state';
 import { clampPercent, formatDate, formatMemory, formatRate, getMemoryPercent, stripAnsi } from '../../utils';
@@ -50,14 +51,14 @@ function formatTelemetrySummary(l: DeviceLogDTO): { isMetrics: boolean; text: st
     const pct = getMemoryPercent(m as never);
     parts.push(
       m.memory_total
-        ? `内存 ${formatMemory(m.memory_used)}/${formatMemory(m.memory_total)} (${pct.toFixed(0)}%)`
-        : `内存 ${pct.toFixed(1)}%`,
+        ? `${t('logs.metricMem')} ${formatMemory(m.memory_used)}/${formatMemory(m.memory_total)} (${pct.toFixed(0)}%)`
+        : `${t('logs.metricMem')} ${pct.toFixed(1)}%`,
     );
   }
-  if (typeof m.disk_usage === 'number') parts.push(`磁盘 ${clampPercent(m.disk_usage).toFixed(0)}%`);
+  if (typeof m.disk_usage === 'number') parts.push(`${t('logs.metricDisk')} ${clampPercent(m.disk_usage).toFixed(0)}%`);
   if (m.load_avg) parts.push(`Load ${m.load_avg}`);
   if (typeof m.network_in === 'number' && typeof m.network_out === 'number') {
-    parts.push(`网络 ↓${formatRate(m.network_in)} ↑${formatRate(m.network_out)}`);
+    parts.push(`${t('logs.metricNet')} ↓${formatRate(m.network_in)} ↑${formatRate(m.network_out)}`);
   }
   return parts.length ? { isMetrics: true, text: parts.join(' · ') } : { isMetrics: false, text: l.message };
 }
@@ -65,9 +66,11 @@ function formatTelemetrySummary(l: DeviceLogDTO): { isMetrics: boolean; text: st
 const previewTitle = computed(() => {
   const p = props.preview;
   if (!p) return '';
-  if (p.kind === 'cmd') return `日志预览 — ${p.log.command_name || p.log.execution_id}`;
-  if (p.kind === 'dev') return `设备健康 / 事件预览 — ${props.deviceNameMap.get(p.log.device_id) || p.log.device_id}`;
-  return `审计详情 — ${p.log.action}`;
+  if (p.kind === 'cmd') return t('logs.previewCmdTitle', { name: p.log.command_name || p.log.execution_id });
+  if (p.kind === 'dev') {
+    return t('logs.previewDevTitle', { name: props.deviceNameMap.get(p.log.device_id) || p.log.device_id });
+  }
+  return t('logs.previewAudTitle', { action: p.log.action });
 });
 
 const previewWide = computed(() => props.preview?.kind !== 'aud');
@@ -112,12 +115,12 @@ function copyPreviewContent() {
   const p = props.preview;
   if (!p) return;
   if (p.kind === 'cmd') {
-    void copyText(previewCleanOutput.value, '已复制输出');
+    void copyText(previewCleanOutput.value, t('logs.copiedOutput'));
   } else if (p.kind === 'dev') {
     const txt = `${p.log.message}${previewDevMetaStr.value ? `\n\n${previewDevMetaStr.value}` : ''}`;
-    void copyText(txt, '已复制详情');
+    void copyText(txt, t('logs.copiedDetail'));
   } else {
-    void copyText(previewAudText.value, '已复制详情');
+    void copyText(previewAudText.value, t('logs.copiedDetail'));
   }
 }
 </script>
@@ -132,12 +135,12 @@ function copyPreviewContent() {
         <span class="mut txs num">{{ formatDate(preview.log.started_at) }}</span>
       </div>
       <div v-if="preview.log.command_content">
-        <div class="mut t2xs mb-1">执行指令</div>
+        <div class="mut t2xs mb-1">{{ t('logs.previewCmd') }}</div>
         <pre class="code-pre"><code>{{ preview.log.command_content }}</code></pre>
       </div>
       <div>
-        <div class="mut t2xs mb-1">输出预览</div>
-        <pre class="term-pre host-pre"><template v-if="previewCleanOutput">{{ previewCleanOutput }}</template><span v-else class="mut">(无预览文本)</span></pre>
+        <div class="mut t2xs mb-1">{{ t('logs.colOutputPreview') }}</div>
+        <pre class="term-pre host-pre"><template v-if="previewCleanOutput">{{ previewCleanOutput }}</template><span v-else class="mut">{{ t('logs.previewEmpty') }}</span></pre>
       </div>
     </div>
 
@@ -147,15 +150,15 @@ function copyPreviewContent() {
         <span class="mut txs mono num">{{ formatDate(preview.log.timestamp) }}</span>
       </div>
       <div>
-        <div class="mut t2xs mb-1">摘要 / 消息</div>
+        <div class="mut t2xs mb-1">{{ t('logs.previewSummary') }}</div>
         <pre class="code-pre"><code>{{ preview.log.message }}</code></pre>
       </div>
       <div v-if="previewDevTelemetry.isMetrics">
-        <div class="mut t2xs mb-1">资源遥测摘要</div>
+        <div class="mut t2xs mb-1">{{ t('logs.previewTelemetry') }}</div>
         <div class="mono txs num">{{ previewDevTelemetry.text }}</div>
       </div>
       <div v-if="previewDevMetaStr">
-        <div class="mut t2xs mb-1">结构化元数据</div>
+        <div class="mut t2xs mb-1">{{ t('logs.previewMetadata') }}</div>
         <pre class="code-pre"><code>{{ previewDevMetaStr }}</code></pre>
       </div>
     </div>
@@ -167,7 +170,7 @@ function copyPreviewContent() {
         <span class="mut txs num">{{ formatDate(preview.log.timestamp) }}</span>
       </div>
       <div>
-        <div class="mut t2xs mb-1">目标 / 详情</div>
+        <div class="mut t2xs mb-1">{{ t('logs.previewTargetDetail') }}</div>
         <pre class="code-pre"><code>{{ previewAudText }}</code></pre>
       </div>
     </div>
@@ -175,7 +178,7 @@ function copyPreviewContent() {
     <template #footer>
       <button type="button" class="btn bsm bg" @click="copyPreviewContent">
         <span v-html="icons.copy()" />
-        {{ preview?.kind === 'cmd' ? '复制输出' : preview?.kind === 'aud' ? '复制' : '复制详情' }}
+        {{ preview?.kind === 'cmd' ? t('logs.copyOutput') : preview?.kind === 'aud' ? t('logs.copy') : t('logs.copyDetail') }}
       </button>
       <a
         v-if="preview?.kind === 'cmd' && previewDownloadUrl"
@@ -183,9 +186,9 @@ function copyPreviewContent() {
         :href="previewDownloadUrl"
         download
       >
-        <span v-html="icons.download()" /> 下载完整日志
+        <span v-html="icons.download()" /> {{ t('logs.downloadFullLog') }}
       </a>
-      <button type="button" class="btn bsm bp" @click="emit('close')">关闭</button>
+      <button type="button" class="btn bsm bp" @click="emit('close')">{{ t('logs.close') }}</button>
     </template>
   </AppModal>
 </template>

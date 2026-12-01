@@ -26,6 +26,7 @@ import { useHealthHistory } from '../composables/useHealthHistory';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { isSessionCurrent, sessionEpoch } from '../composables/useSession';
 import { ensureSystemInfo } from '../composables/useSystemInfo';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { loadUserPref, saveUserPref } from '../lib/fleet-cache';
 import { formatCadence } from '../lib/poll-health';
@@ -44,12 +45,12 @@ import {
 
 defineOptions({ name: 'DashboardView' });
 
-const HEALTH_RANGES: ReadonlyArray<readonly [HealthHistoryRange, string, string]> = [
-  ['1h', '1小时', '30s/格'],
-  ['24h', '24小时', '15m/格'],
-  ['7d', '7天', '1h/格'],
-  ['30d', '30天', '6h/格'],
-];
+const healthRanges = computed<ReadonlyArray<readonly [HealthHistoryRange, string, string]>>(() => [
+  ['1h', t('dash.r1h'), t('dash.g30s')],
+  ['24h', t('dash.r24h'), t('dash.g15m')],
+  ['7d', t('dash.r7d'), t('dash.g1h')],
+  ['30d', t('dash.r30d'), t('dash.g6h')],
+]);
 
 const PLAT_ROWS: ReadonlyArray<readonly [CanonicalPlatform, string]> = [
   ['linux', 'Linux'],
@@ -86,7 +87,7 @@ async function loadFleetAndSystem(silent: boolean, forceFull = false): Promise<v
     ]);
   } catch (err) {
     if (!silent && isSessionCurrent(epoch, uid) && !keepAlive.isStale(seq)) {
-      toast(err instanceof Error ? err.message : '加载总览数据失败', 'err');
+      toast(err instanceof Error ? err.message : t('dash.loadErr'), 'err');
     }
   }
 }
@@ -116,7 +117,7 @@ const cmdQuery = useCachedQuery<CommandDTO[]>({
   fetcher: () => api.listCommands({ type: 'cron,once', per_page: 6 }).then((r) => r.commands ?? []),
   onError: (err) => {
     if (!cmdQuery.data.value && keepAlive.isActive.value) {
-      toast(err instanceof Error ? err.message : '加载定时任务摘要失败', 'err');
+      toast(err instanceof Error ? err.message : t('dash.cmdsLoadErr'), 'err');
     }
   },
 });
@@ -158,7 +159,7 @@ async function handleRefresh(): Promise<void> {
     healthQuery.error.value ??
     cmdQuery.error.value;
   if (err) {
-    toast(err instanceof Error ? err.message : '加载总览数据失败', 'err');
+    toast(err instanceof Error ? err.message : t('dash.loadErr'), 'err');
   }
 }
 
@@ -168,7 +169,7 @@ const offlineCount = computed(() => fleetDevices.value.filter((d) => d.status ==
 const denom = computed(() => Math.max(fleetDevices.value.length, 1));
 const onlineRate = computed(() => Math.round((onlineCount.value / denom.value) * 100));
 
-const rangeMeta = computed(() => HEALTH_RANGES.find(([k]) => k === range.value) ?? HEALTH_RANGES[1]!);
+const rangeMeta = computed(() => healthRanges.value.find(([k]) => k === range.value) ?? healthRanges.value[1]!);
 const rangeShort = computed(() => rangeMeta.value[1]);
 const rangeDesc = computed(() => rangeMeta.value[2]);
 
@@ -292,57 +293,59 @@ function goCommand(cid: string): void {
   <div>
     <div class="page-head">
       <div>
-        <h2 class="page-title">集群总览</h2>
+        <h2 class="page-title">{{ t('dash.title') }}</h2>
       </div>
       <div class="row gsm wrap">
         <button id="dash-refresh" type="button" class="btn bsm bg" @click="handleRefresh">
-          <span class="row" v-html="icons.refresh()" /> 刷新
+          <span class="row" v-html="icons.refresh()" /> {{ t('dash.refresh') }}
         </button>
         <a class="btn bsm ba" href="#/console">
-          <span class="row" v-html="icons.console()" /> 批量执行
+          <span class="row" v-html="icons.console()" /> {{ t('dash.batchExec') }}
         </a>
         <a class="btn bsm bg" href="#/">
-          <span class="row" v-html="icons.devices()" /> 主机列表
+          <span class="row" v-html="icons.devices()" /> {{ t('dash.hostList') }}
         </a>
       </div>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi-card kpi-a">
-        <div class="kpi-label">纳管主机总数</div>
+        <div class="kpi-label">{{ t('dash.totalHosts') }}</div>
         <div class="kpi-val num">{{ totalDevices }}</div>
-        <div class="kpi-sub mut">{{ fleetGroups.length }} 个分组</div>
+        <div class="kpi-sub mut">{{ t('dash.groupsCount', { count: fleetGroups.length }) }}</div>
       </div>
       <div class="kpi-card kpi-ok">
-        <div class="kpi-label">在线主机</div>
+        <div class="kpi-label">{{ t('dash.onlineHosts') }}</div>
         <div class="kpi-val num"><span class="tok">{{ onlineCount }}</span></div>
-        <div class="kpi-sub mut">实时在线率 {{ onlineRate }}%</div>
+        <div class="kpi-sub mut">{{ t('dash.liveOnlineRate', { rate: onlineRate }) }}</div>
       </div>
       <div class="kpi-card" :class="pctInfo.kpiCls">
-        <div class="kpi-label">周期可用率</div>
+        <div class="kpi-label">{{ t('dash.periodAvail') }}</div>
         <div class="kpi-val num"><span :class="pctInfo.valCls">{{ pctInfo.txt }}</span></div>
-        <div class="kpi-sub mut">{{ rangeShort }}统计{{ busyCount ? ` · ${busyCount} 执行中` : '' }}</div>
+        <div class="kpi-sub mut">
+          {{ t('dash.rangeStat', { range: rangeShort }) }}{{ busyCount ? t('dash.busyInline', { count: busyCount }) : '' }}
+        </div>
       </div>
       <div class="kpi-card kpi-er">
-        <div class="kpi-label">已离线</div>
+        <div class="kpi-label">{{ t('dash.offline') }}</div>
         <div class="kpi-val num"><span :class="offlineCount ? 'ter' : 'tok'">{{ offlineCount }}</span></div>
-        <div class="kpi-sub mut">{{ offlineCount ? '需排查探针或网络' : '节点均在线' }}</div>
+        <div class="kpi-sub mut">{{ offlineCount ? t('dash.checkProbe') : t('dash.allOnline') }}</div>
       </div>
     </div>
 
     <section id="dash-health-card" class="card mt-3 sxs">
       <div class="card-head mb-1">
         <div class="row wrap gsm">
-          <h3 class="card-title">集群健康状态</h3>
+          <h3 class="card-title">{{ t('dash.healthTitle') }}</h3>
           <div class="row gxs">
-            <span class="tag tag-ok num"><span class="dot dot-ok" /> 在线 {{ onlineCount }}</span>
-            <span v-if="busyCount > 0" class="tag tag-warn num"><span class="dot dot-warn" /> 执行 {{ busyCount }}</span>
-            <span v-if="offlineCount > 0" class="tag tag-err num"><span class="dot dot-err" /> 离线 {{ offlineCount }}</span>
+            <span class="tag tag-ok num"><span class="dot dot-ok" /> {{ t('dash.onlineN', { count: onlineCount }) }}</span>
+            <span v-if="busyCount > 0" class="tag tag-warn num"><span class="dot dot-warn" /> {{ t('dash.busyN', { count: busyCount }) }}</span>
+            <span v-if="offlineCount > 0" class="tag tag-err num"><span class="dot dot-err" /> {{ t('dash.offlineN', { count: offlineCount }) }}</span>
           </div>
         </div>
         <div class="tabs tabs-sm">
           <button
-            v-for="[k, l] in HEALTH_RANGES"
+            v-for="[k, l] in healthRanges"
             :key="k"
             type="button"
             class="tab-btn"
@@ -361,34 +364,34 @@ function goCommand(cid: string): void {
         :fleet="true"
         :left-axis="healthHistory.buckets[0]?.label ?? ''"
         :center-axis="`${rangeDesc} · ${healthHistory.timezone}`"
-        right-axis="当前"
-        label="集群健康时间轴"
+        :right-axis="t('dash.now')"
+        :label="t('dash.healthAxisLbl')"
       />
       <div v-else class="mut txs p-2">
-        {{ healthLoading ? '加载历史健康时间轴…' : '暂无历史心跳数据' }}
+        {{ healthLoading ? t('dash.healthLoading') : t('dash.healthEmpty') }}
       </div>
 
       <div class="rb wrap gxs t2xs mut up-leg">
         <span class="row gsm">
-          <span class="row gxs"><i class="leg-dot up-ok" />正常</span>
-          <span class="row gxs"><i class="leg-dot up-warn" />波动</span>
-          <span class="row gxs"><i class="leg-dot up-err" />离线</span>
-          <span class="row gxs"><i class="leg-dot up-empty" />无记录</span>
+          <span class="row gxs"><i class="leg-dot up-ok" />{{ t('dash.legOk') }}</span>
+          <span class="row gxs"><i class="leg-dot up-warn" />{{ t('dash.legWarn') }}</span>
+          <span class="row gxs"><i class="leg-dot up-err" />{{ t('dash.legErr') }}</span>
+          <span class="row gxs"><i class="leg-dot up-empty" />{{ t('dash.legEmpty') }}</span>
         </span>
-        <span>调度 {{ cadenceTxt }}</span>
+        <span>{{ t('dash.cadence', { cadence: cadenceTxt }) }}</span>
       </div>
     </section>
 
     <div class="grid-2 mt-3">
       <section class="card">
         <div class="card-head">
-          <h3>平台与节点可用率</h3>
-          <span class="mut txs num">{{ fleetDevices.length }} 台主机</span>
+          <h3>{{ t('dash.platAvailTitle') }}</h3>
+          <span class="mut txs num">{{ t('dash.hostCount', { count: fleetDevices.length }) }}</span>
         </div>
         <div class="ssm">
           <div class="rb wrap gxs">
-            <span class="tsm">实时在线率 <strong class="tok num">{{ onlineRate }}%</strong></span>
-            <span class="mut t2xs num">离线 {{ offlineCount }} / 总计 {{ fleetDevices.length }}</span>
+            <span class="tsm">{{ t('dash.liveOnlineLbl') }} <strong class="tok num">{{ onlineRate }}%</strong></span>
+            <span class="mut t2xs num">{{ t('dash.offlineTotal', { offline: offlineCount, total: fleetDevices.length }) }}</span>
           </div>
           <div class="seg-bar">
             <div class="seg-ok" :style="{ width: segWidth(onlineCount) }" />
@@ -412,8 +415,8 @@ function goCommand(cid: string): void {
           <template v-if="availList.length">
             <div class="divider" />
             <div class="rb gxs">
-              <span class="txs mut">节点可用率 ({{ rangeShort }})</span>
-              <span v-if="fleetDevices.length > 6" class="t2xs mut">低可用率优先</span>
+              <span class="txs mut">{{ t('dash.nodeAvail', { range: rangeShort }) }}</span>
+              <span v-if="fleetDevices.length > 6" class="t2xs mut">{{ t('dash.lowAvailFirst') }}</span>
             </div>
             <div class="sxs">
               <div
@@ -436,7 +439,7 @@ function goCommand(cid: string): void {
                   :min-dots="8"
                   :def-cap="16"
                   :window-sec="healthHistory?.bucket_seconds ?? 60"
-                  :label="`${item.device.name} 可用率`"
+                  :label="t('dash.nodeAvailLbl', { name: item.device.name })"
                 />
                 <span v-else />
                 <span class="mono num t2xs nw" :class="uptimePctClass(item.uptime_pct)">
@@ -450,11 +453,11 @@ function goCommand(cid: string): void {
 
       <section class="card">
         <div class="card-head">
-          <h3>负载前列主机</h3>
-          <a href="#/" class="link-btn txs">查看全部 →</a>
+          <h3>{{ t('dash.topHostsTitle') }}</h3>
+          <a href="#/" class="link-btn txs">{{ t('dash.viewAll') }}</a>
         </div>
         <div v-if="!topDevices.length" class="emp-i mut">
-          暂无绑定主机。<a href="#/">前往绑定第一台主机</a>
+          {{ t('dash.noHostsPrefix') }}<a href="#/">{{ t('dash.bindFirst') }}</a>
         </div>
         <div v-else class="sxs">
           <div
@@ -480,14 +483,14 @@ function goCommand(cid: string): void {
                       <IpCopy
                         :ip="deviceIps(d)[0]"
                         extra-class="t2xs"
-                        :tip-prefix="`${ipTipFor(d)} · 点击或双击复制`"
+                        :tip-prefix="t('dash.copyIpTip', { tip: ipTipFor(d) })"
                       />
                       <button
                         v-if="deviceIps(d).length > 1"
                         type="button"
                         class="tag tag-accent t2xs num"
                         :data-show-ips="d.id"
-                        :title="`共 ${deviceIps(d).length} 个 IP · 点击查看全部`"
+                        :title="t('dash.ipsCountTip', { count: deviceIps(d).length })"
                         @click.stop="openIpsModal(d)"
                       >
                         +{{ deviceIps(d).length - 1 }}
@@ -511,7 +514,7 @@ function goCommand(cid: string): void {
                 </div>
               </div>
               <div class="mini-m">
-                <span class="mut t2xs num">内存 {{ formatMemLabel(d) }}</span>
+                <span class="mut t2xs num">{{ t('dash.mem') }} {{ formatMemLabel(d) }}</span>
                 <div class="mbar">
                   <div
                     class="mbar-fill mbar-ok"
@@ -527,21 +530,21 @@ function goCommand(cid: string): void {
 
     <section class="card mt-3">
       <div class="card-head">
-        <h3>近期定时任务</h3>
-        <a href="#/commands" class="link-btn txs">全部定时任务 →</a>
+        <h3>{{ t('dash.recentTasksTitle') }}</h3>
+        <a href="#/commands" class="link-btn txs">{{ t('dash.allTasks') }}</a>
       </div>
       <div v-if="!commands.length" class="emp-i mut">
-        暂无定时任务，<a href="#/commands">新建定时任务</a>。
+        {{ t('dash.noTasksPrefix') }}<a href="#/commands">{{ t('dash.newTask') }}</a>{{ t('dash.noTasksSuffix') }}
       </div>
       <div v-else class="table-wrap">
         <table class="tbl tbl-r">
           <thead>
             <tr>
-              <th>任务名称</th>
-              <th>类型</th>
-              <th>调度</th>
-              <th>状态</th>
-              <th>创建时间</th>
+              <th>{{ t('dash.colTaskName') }}</th>
+              <th>{{ t('dash.colType') }}</th>
+              <th>{{ t('dash.colSchedule') }}</th>
+              <th>{{ t('dash.colStatus') }}</th>
+              <th>{{ t('dash.colCreatedAt') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -552,15 +555,15 @@ function goCommand(cid: string): void {
               :data-go-cmd="c.id"
               @click="goCommand(c.id)"
             >
-              <td data-lbl="任务名称"><strong class="truncate">{{ c.name }}</strong></td>
-              <td data-lbl="类型">
+              <td :data-lbl="t('dash.colTaskName')"><strong class="truncate">{{ c.name }}</strong></td>
+              <td :data-lbl="t('dash.colType')">
                 <span class="tag" :class="commandSourceMeta(c.type, c.name).cls">
                   {{ commandSourceMeta(c.type, c.name).label }}
                 </span>
               </td>
-              <td class="mono txs" data-lbl="调度">{{ c.type === 'cron' ? cronLabel(c.schedule) : (c.schedule || '—') }}</td>
-              <td data-lbl="状态"><StatusBadge :status="c.status" /></td>
-              <td class="txs mut nw" data-lbl="创建时间">{{ formatRelativeZh(c.created_at) }}</td>
+              <td class="mono txs" :data-lbl="t('dash.colSchedule')">{{ c.type === 'cron' ? cronLabel(c.schedule) : (c.schedule || '—') }}</td>
+              <td :data-lbl="t('dash.colStatus')"><StatusBadge :status="c.status" /></td>
+              <td class="txs mut nw" :data-lbl="t('dash.colCreatedAt')">{{ formatRelativeZh(c.created_at) }}</td>
             </tr>
           </tbody>
         </table>

@@ -1,8 +1,8 @@
 [package]
 name = "cslite-agent-rs"
-version = "1.3.1"
+version = "1.3.2"
 edition = "2021"
-description = "Lightweight Rust daemon + agent for Cslite"
+description = "Lightweight single-binary Rust agent for Cslite"
 
 [lib]
 name = "cslite_core"

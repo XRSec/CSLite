@@ -17,6 +17,7 @@ export const icons = {
   sun: () => svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M5 5l1.4 1.4M17.6 17.6L19 19M2 12h2M20 12h2M5 19l1.4-1.4M17.6 6.4L19 5"/>'),
   moon: () => svg('<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>'),
   monitor: () => svg('<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>'),
+  globe: () => svg('<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'),
   menu: () => svg('<path d="M3 6h18M3 12h18M3 18h18"/>'),
   plus: () => svg('<path d="M12 5v14M5 12h14"/>'),
   trash: () => svg('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>'),

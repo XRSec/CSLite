@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { CommandLogDTO, DeviceDTO, HealthHistoryRange, HealthHistoryResponse } from '../../../../shared/types';
+import { t } from '../../i18n';
 import { icons } from '../../icons';
 import { derivePollHealth, derivePollHealthSlots, formatCadence, type PollSchedule } from '../../lib/poll-health';
 import { copyText, getTelemetrySeries } from '../../state';
@@ -45,31 +46,31 @@ const cpuChartRef = ref<HTMLElement | null>(null);
 const memChartRef = ref<HTMLElement | null>(null);
 const netChartRef = ref<HTMLElement | null>(null);
 
-const RANGE_TABS: ReadonlyArray<['live' | HealthHistoryRange, string]> = [
-  ['live', '实时'],
-  ['1h', '1小时'],
-  ['24h', '24小时'],
-  ['7d', '7天'],
-  ['30d', '30天'],
-];
+const rangeTabs = computed<ReadonlyArray<['live' | HealthHistoryRange, string]>>(() => [
+  ['live', t('metrics.live')],
+  ['1h', t('dash.r1h')],
+  ['24h', t('dash.r24h')],
+  ['7d', t('dash.r7d')],
+  ['30d', t('dash.r30d')],
+]);
 
-const RANGE_META: Record<HealthHistoryRange, [string, string]> = {
-  '1h': ['1小时', '30s/格'],
-  '24h': ['24小时', '15m/格'],
-  '7d': ['7天', '1h/格'],
-  '30d': ['30天', '6h/格'],
-};
+const rangeMeta = computed<Record<HealthHistoryRange, [string, string]>>(() => ({
+  '1h': [t('dash.r1h'), t('dash.g30s')],
+  '24h': [t('dash.r24h'), t('dash.g15m')],
+  '7d': [t('dash.r7d'), t('dash.g1h')],
+  '30d': [t('dash.r30d'), t('dash.g6h')],
+}));
 
-const NET_MODE_TABS: ReadonlyArray<[NetChartMode, string]> = [
-  ['both', '双向'],
-  ['tx', '上传'],
-  ['rx', '下载'],
-];
+const netModeTabs = computed<ReadonlyArray<[NetChartMode, string]>>(() => [
+  ['both', t('metrics.netBoth')],
+  ['tx', t('metrics.netTx')],
+  ['rx', t('metrics.netRx')],
+]);
 
 const m = computed(() => props.device.metrics);
 const series = computed(() => getTelemetrySeries(props.device.id, m.value));
 const realSamples = computed(() => series.value.filter((s) => !s.seeded).length);
-const sampleSub = computed(() => (realSamples.value > 1 ? `手动采样 ${realSamples.value} 点` : ''));
+const sampleSub = computed(() => (realSamples.value > 1 ? t('metrics.manualSamples', { count: realSamples.value }) : ''));
 const cpu = computed(() => clampPercent(m.value?.cpu_usage ?? 0));
 const memPct = computed(() => getMemoryPercent(m.value));
 const disk = computed(() => clampPercent(m.value?.disk_usage ?? 0));
@@ -81,10 +82,10 @@ const health = computed(() => derivePollHealth(props.device, Date.now(), props.p
 const lastPollAt = computed(() => (props.device.last_seen ? formatDate(props.device.last_seen) : '--'));
 
 const sysRows = computed<Array<[string, string, string]>>(() => [
-  ['主机 ID', props.device.id, ''],
-  ['探针版本', props.device.agent_version ? `v${props.device.agent_version.replace(/^v/, '')}` : '—', ''],
-  ['调度周期', `${formatCadence(pollSec.value)} / ${formatCadence(hbSec.value)}`, 'num'],
-  ['开机时长', formatDuration(m.value?.uptime), 'num'],
+  [t('dev.hostId'), props.device.id, ''],
+  [t('metrics.agentVer'), props.device.agent_version ? `v${props.device.agent_version.replace(/^v/, '')}` : '—', ''],
+  [t('dev.cadencePeriod'), `${formatCadence(pollSec.value)} / ${formatCadence(hbSec.value)}`, 'num'],
+  [t('metrics.uptime'), formatDuration(m.value?.uptime), 'num'],
 ]);
 
 const liveHist = computed(() => props.healthCache['1h']);
@@ -97,11 +98,12 @@ const liveSlots = computed(
 const liveWin = computed(() => liveHist.value?.bucket_seconds ?? pollSec.value);
 const livePct = computed(() => liveHist.value?.devices?.[0]?.uptime_pct ?? liveHist.value?.overall_uptime_pct ?? null);
 const liveMid = computed(
-  () => `${formatCadence(liveWin.value)}/格${livePct.value !== null ? ` · 近1h ${livePct.value.toFixed(1)}%` : ''}`,
+  () =>
+    `${t('metrics.perSlot', { cadence: formatCadence(liveWin.value) })}${livePct.value !== null ? t('metrics.last1hPct', { pct: livePct.value.toFixed(1) }) : ''}`,
 );
 
 const activeRangeMeta = computed<[string, string]>(() =>
-  props.healthRange === 'live' ? ['', ''] : RANGE_META[props.healthRange],
+  props.healthRange === 'live' ? ['', ''] : rangeMeta.value[props.healthRange],
 );
 const hist = computed(() => (props.healthRange === 'live' ? undefined : props.healthCache[props.healthRange]));
 const histPct = computed(() => hist.value?.overall_uptime_pct ?? null);
@@ -121,7 +123,7 @@ const recentHealth = computed(() =>
 
 const cpuChartHtml = computed(() => singleBarChartHtml({ samples: series.value, pick: (s) => s.cpu, label: 'CPU' }));
 const memChartHtml = computed(() =>
-  singleBarChartHtml({ samples: series.value, pick: (s) => s.memPct, label: '内存', tone: 'mint' }),
+  singleBarChartHtml({ samples: series.value, pick: (s) => s.memPct, label: t('dash.mem'), tone: 'mint' }),
 );
 const netChartHtml = computed(() => networkBarChartHtml(series.value, props.netMode));
 
@@ -152,7 +154,7 @@ function onSelectNetMode(next: NetChartMode) {
 }
 
 function copyOutput(raw: string) {
-  void copyText(raw, '已复制输出');
+  void copyText(raw, t('detail.copiedOut'));
 }
 
 function bindCharts() {
@@ -180,7 +182,7 @@ watch(netChartHtml, () => {
       <div class="rb wrap gxs">
         <div>
           <div class="row gxs wrap">
-            <h3 class="card-title">资源概览</h3>
+            <h3 class="card-title">{{ t('metrics.overviewTitle') }}</h3>
             <template v-if="healthRange === 'live'">
               <span class="bdg" :class="health.badgeCls">
                 <span class="dot" />{{ health.label }}
@@ -188,25 +190,25 @@ watch(netChartHtml, () => {
             </template>
             <template v-else-if="hist">
               <span class="bdg" :class="histPctCls">
-                <span class="dot" />{{ activeRangeMeta[0] }}可用率 {{ histPct !== null ? `${histPct.toFixed(1)}%` : '--' }}
+                <span class="dot" />{{ t('metrics.rangeAvail', { range: activeRangeMeta[0], pct: histPct !== null ? `${histPct.toFixed(1)}%` : '--' }) }}
               </span>
             </template>
             <template v-else>
-              <span class="bdg bd-m">{{ healthLoading ? '加载中…' : '暂无历史' }}</span>
+              <span class="bdg bd-m">{{ healthLoading ? t('metrics.loading') : t('metrics.noHistory') }}</span>
             </template>
           </div>
           <div class="mut txs mt-1">
             <template v-if="healthRange === 'live'">
-              被动轮询 · 最近轮询请求：{{ formatRelativeZh(device.last_seen) }}{{ lastPollAt !== '--' ? ` (${lastPollAt})` : '' }}
+              {{ t('metrics.passivePoll', { rel: formatRelativeZh(device.last_seen) }) }}{{ lastPollAt !== '--' ? ` (${lastPollAt})` : '' }}
             </template>
             <template v-else>
-              心跳历史{{ lastPollAt !== '--' ? ` · 最近轮询 ${lastPollAt}` : '' }}
+              {{ t('metrics.hbHistory') }}{{ lastPollAt !== '--' ? t('metrics.lastPollInline', { at: lastPollAt }) : '' }}
             </template>
           </div>
         </div>
         <div class="tabs tabs-sm">
           <button
-            v-for="[k, lbl] in RANGE_TABS"
+            v-for="[k, lbl] in rangeTabs"
             :key="k"
             type="button"
             class="tab-btn"
@@ -227,9 +229,9 @@ watch(netChartHtml, () => {
           :labels="liveHist?.buckets.map((b) => b.label)"
         />
         <div class="rb t2xs mut mt-1">
-          <span>{{ liveHist?.buckets[0]?.label ?? '60 窗口前' }}</span>
+          <span>{{ liveHist?.buckets[0]?.label ?? t('metrics.win60Ago') }}</span>
           <span>{{ liveMid }}</span>
-          <span>当前</span>
+          <span>{{ t('dash.now') }}</span>
         </div>
       </div>
       <template v-else-if="hist">
@@ -237,18 +239,18 @@ watch(netChartHtml, () => {
           :buckets="hist.buckets"
           :left-axis="hist.buckets[0]?.label ?? ''"
           :center-axis="`${activeRangeMeta[1]} · ${hist.timezone}`"
-          right-axis="当前"
-          :label="`${device.name} 健康时间轴`"
+          :right-axis="t('dash.now')"
+          :label="t('metrics.healthTimelineLbl', { name: device.name })"
         />
         <div class="row gsm t2xs mut up-leg">
-          <span class="row gxs"><i class="leg-dot up-ok" />正常</span>
-          <span class="row gxs"><i class="leg-dot up-warn" />波动</span>
-          <span class="row gxs"><i class="leg-dot up-err" />离线</span>
-          <span class="row gxs"><i class="leg-dot up-empty" />无记录</span>
+          <span class="row gxs"><i class="leg-dot up-ok" />{{ t('dash.legOk') }}</span>
+          <span class="row gxs"><i class="leg-dot up-warn" />{{ t('dash.legWarn') }}</span>
+          <span class="row gxs"><i class="leg-dot up-err" />{{ t('dash.legErr') }}</span>
+          <span class="row gxs"><i class="leg-dot up-empty" />{{ t('dash.legEmpty') }}</span>
         </div>
       </template>
       <div v-else class="mut txs p-2">
-        {{ healthLoading ? '正在加载健康历史…' : '暂无该时段心跳记录' }}
+        {{ healthLoading ? t('metrics.loadingHist') : t('metrics.noHistPeriod') }}
       </div>
     </div>
 
@@ -256,7 +258,7 @@ watch(netChartHtml, () => {
     <div v-if="hasProbe" class="card sxs mb-2">
       <div class="rb wrap gxs">
         <div class="row gxs wrap">
-          <strong>主动健康检测结果</strong>
+          <strong>{{ t('metrics.activeProbeTitle') }}</strong>
           <StatusBadge v-if="healthProbe.status" :status="healthProbe.status" />
           <span v-if="healthProbe.exitCode !== null" class="bdg" :class="exitCls(healthProbe.exitCode, healthProbe.status)">
             {{ exitText(healthProbe.exitCode, healthProbe.status) }}
@@ -269,26 +271,26 @@ watch(netChartHtml, () => {
             v-if="healthProbe.output"
             type="button"
             class="btn bxs bg"
-            title="复制"
+            :title="t('detail.copy')"
             @click="copyOutput(healthProbe.output)"
             v-html="icons.copy()"
           />
-          <a class="btn bxs bg" :href="healthLogsHref">历史健康日志 →</a>
+          <a class="btn bxs bg" :href="healthLogsHref">{{ t('metrics.histHealthLogs') }}</a>
         </div>
       </div>
-      <pre class="term-pre host-pre"><template v-if="healthProbe.output">{{ healthProbe.output }}</template><span v-else class="mut">{{ healthProbe.running ? '等待探针下次轮询回传检测结果…' : '(无输出)' }}</span></pre>
+      <pre class="term-pre host-pre"><template v-if="healthProbe.output">{{ healthProbe.output }}</template><span v-else class="mut">{{ healthProbe.running ? t('metrics.waitProbeOut') : t('detail.noOutput') }}</span></pre>
     </div>
 
     <div v-else-if="recentHealth" class="card mb-2">
       <div class="rb wrap gxs">
         <div class="min-w-0 flex-1">
           <div class="row gxs wrap">
-            <strong>主动健康检测结果</strong>
+            <strong>{{ t('metrics.activeProbeTitle') }}</strong>
             <StatusBadge :status="recentHealth.status" />
             <span class="bdg" :class="exitCls(recentHealth.exit_code, recentHealth.status)">
               {{ exitText(recentHealth.exit_code, recentHealth.status) }}
             </span>
-            <span class="mut txs t2xs">上次检测 {{ formatRelativeZh(recentHealth.completed_at || recentHealth.started_at) }}</span>
+            <span class="mut txs t2xs">{{ t('metrics.lastProbe', { rel: formatRelativeZh(recentHealth.completed_at || recentHealth.started_at) }) }}</span>
           </div>
           <div v-if="recentHealth.output_preview" class="mut txs mono truncate max-w-460 mt-1">
             {{ stripAnsi(recentHealth.output_preview) }}
@@ -296,9 +298,9 @@ watch(netChartHtml, () => {
         </div>
         <div class="row gxs wrap">
           <button type="button" class="btn bxs bp" @click="emit('runHealthProbe')">
-            <span v-html="icons.activity()" /> 立即检测
+            <span v-html="icons.activity()" /> {{ t('metrics.probeNow') }}
           </button>
-          <a class="btn bxs bg" :href="healthLogsHref">历史健康日志 →</a>
+          <a class="btn bxs bg" :href="healthLogsHref">{{ t('metrics.histHealthLogs') }}</a>
         </div>
       </div>
     </div>
@@ -306,14 +308,14 @@ watch(netChartHtml, () => {
     <div v-else class="card mb-2">
       <div class="rb wrap gxs">
         <div>
-          <strong>主动健康检测结果</strong>
-          <div class="mut txs mt-1">尚未执行主动检测</div>
+          <strong>{{ t('metrics.activeProbeTitle') }}</strong>
+          <div class="mut txs mt-1">{{ t('metrics.notProbedYet') }}</div>
         </div>
         <div class="row gxs wrap">
           <button type="button" class="btn bsm bg" @click="emit('runHealthProbe')">
-            <span v-html="icons.activity()" /> 立即检测
+            <span v-html="icons.activity()" /> {{ t('metrics.probeNow') }}
           </button>
-          <a class="btn bxs bg" :href="healthLogsHref">历史健康日志 →</a>
+          <a class="btn bxs bg" :href="healthLogsHref">{{ t('metrics.histHealthLogs') }}</a>
         </div>
       </div>
     </div>
@@ -323,7 +325,7 @@ watch(netChartHtml, () => {
       <div class="card metric-card">
         <div class="rb">
           <div>
-            <div class="mut txs">CPU 负载</div>
+            <div class="mut txs">{{ t('metrics.cpuLoad') }}</div>
             <div class="metric-big num">{{ m ? `${cpu.toFixed(1)}%` : '—' }}</div>
           </div>
           <div class="tr">
@@ -337,7 +339,7 @@ watch(netChartHtml, () => {
       <div class="card metric-card">
         <div class="rb">
           <div>
-            <div class="mut txs">内存占用</div>
+            <div class="mut txs">{{ t('metrics.memUsage') }}</div>
             <div class="metric-big num">{{ m ? `${memPct.toFixed(1)}%` : '—' }}</div>
           </div>
           <div class="tr">
@@ -353,7 +355,7 @@ watch(netChartHtml, () => {
       <div class="card metric-card">
         <div class="rb wrap gxs">
           <div>
-            <div class="mut txs">网络吞吐</div>
+            <div class="mut txs">{{ t('metrics.netThroughput') }}</div>
             <div class="row gxs mt-1">
               <span class="net-pill net-tx num">↑ {{ m ? formatRate(m.network_out) : '—' }}</span>
               <span class="net-pill net-rx num">↓ {{ m ? formatRate(m.network_in) : '—' }}</span>
@@ -361,7 +363,7 @@ watch(netChartHtml, () => {
           </div>
           <div class="tabs tabs-sm">
             <button
-              v-for="[k, lbl] in NET_MODE_TABS"
+              v-for="[k, lbl] in netModeTabs"
               :key="k"
               type="button"
               class="tab-btn"
@@ -378,10 +380,10 @@ watch(netChartHtml, () => {
       <div class="card metric-card ssm">
         <div class="rb">
           <div>
-            <div class="mut txs">磁盘与系统</div>
+            <div class="mut txs">{{ t('metrics.diskAndSys') }}</div>
             <div class="metric-big num">{{ m ? `${disk.toFixed(1)}%` : '—' }}</div>
           </div>
-          <span class="tag mono">{{ m?.disk_total ? `总计 ${formatMemory(m.disk_total)}` : '根分区' }}</span>
+          <span class="tag mono">{{ m?.disk_total ? t('metrics.diskTotal', { size: formatMemory(m.disk_total) }) : t('metrics.rootPart') }}</span>
         </div>
         <div class="mbar">
           <div class="mbar-fill" :class="`mbar-${diskTone}`" :style="{ width: `${disk.toFixed(1)}%` }" />

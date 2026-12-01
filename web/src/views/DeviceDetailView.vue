@@ -28,6 +28,7 @@ import { useHealthHistory } from '../composables/useHealthHistory';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { isSessionCurrent, runGuardedMutation, sessionEpoch } from '../composables/useSession';
 import { pollSchedule } from '../composables/useSystemInfo';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { loadFleetSnapshot } from '../lib/fleet-cache';
 import { formatCadence, groupToneClass } from '../lib/poll-health';
@@ -49,12 +50,12 @@ defineOptions({ name: 'DeviceDetailView' });
 
 type TaskFilter = 'all' | 'immediate' | 'health' | 'scheduled';
 
-const SUBNAV_ITEMS: ReadonlyArray<[DetailTab, string, () => string]> = [
-  ['metrics', '资源负载', icons.activity],
-  ['terminal', '在线终端', icons.console],
-  ['status', '系统状态', icons.cpu],
-  ['tasks', '执行记录', icons.logs],
-];
+const subnavItems = computed<ReadonlyArray<[DetailTab, string, () => string]>>(() => [
+  ['metrics', t('dev.colMetrics'), icons.activity],
+  ['terminal', t('dev.onlineTerm'), icons.console],
+  ['status', t('detail.tabStatus'), icons.cpu],
+  ['tasks', t('detail.tabTasks'), icons.logs],
+]);
 
 const EDIT_PLAT_OPTS: Array<[string, string]> = [...PLAT_OPTS, ['unix', 'UNIX'], ['other', 'Other']];
 
@@ -179,7 +180,7 @@ const recentLogsQuery = useCachedQuery<CommandLogDTO[]>({
   },
   onError: (err) => {
     if (!recentLogsQuery.data.value && keepAlive.isActive.value) {
-      toast(err instanceof ApiError ? err.message : '加载执行记录失败', 'err');
+      toast(err instanceof ApiError ? err.message : t('detail.loadLogsErr'), 'err');
     }
   },
 });
@@ -236,8 +237,8 @@ const memPct = computed(() => getMemoryPercent(device.value?.metrics));
 const statusExtra = computed(() => {
   const d = device.value;
   if (!d) return undefined;
-  if (d.status === 'online') return d.metrics?.uptime ? `已开机 ${formatDuration(d.metrics.uptime)}` : undefined;
-  if (d.status === 'offline') return `最后在线 ${formatRelativeZh(d.last_seen)}`;
+  if (d.status === 'online') return d.metrics?.uptime ? t('detail.uptimePrefix', { dur: formatDuration(d.metrics.uptime) }) : undefined;
+  if (d.status === 'offline') return t('detail.lastSeenPrefix', { rel: formatRelativeZh(d.last_seen) });
   return undefined;
 });
 
@@ -280,7 +281,7 @@ async function hydrateFresh(id: string, paintUpdates: boolean, seq: number): Pro
     return dev;
   } catch (err) {
     if (paintUpdates || !isSessionCurrent(epoch, uid) || keepAlive.isStale(seq)) return null;
-    loadError.value = err instanceof Error ? err.message : '加载失败';
+    loadError.value = err instanceof Error ? err.message : t('detail.loadErr');
     return null;
   }
 }
@@ -364,7 +365,7 @@ async function refreshDevice(silent: boolean): Promise<void> {
       metrics: stRes.metrics ?? device.value.metrics,
     };
   } else {
-    if (!silent) toast('刷新主机状态失败', 'err');
+    if (!silent) toast(t('detail.refreshStatusErr'), 'err');
     return;
   }
   const updated = device.value!;
@@ -412,7 +413,7 @@ async function onManualRefreshLogs(): Promise<void> {
   await recentLogsQuery.refresh({ force: true });
   if (keepAlive.isActive.value && recentLogsQuery.error.value) {
     const err = recentLogsQuery.error.value;
-    toast(err instanceof ApiError ? err.message : '刷新失败', 'err');
+    toast(err instanceof ApiError ? err.message : t('detail.refreshErr'), 'err');
   }
 }
 
@@ -446,12 +447,12 @@ async function submitEdit(): Promise<void> {
         }),
       {
         isAlive: () => keepAlive.isActive.value && currentDeviceId.value === dev.id,
-        errorTitle: '操作失败',
+        errorTitle: t('detail.opFailed'),
         onSuccess(updated) {
           device.value = updated;
           openHostTab({ id: updated.id, name: updated.name, platform: updated.platform, status: updated.status });
           editOpen.value = false;
-          toast('主机信息已更新', 'ok');
+          toast(t('dev.updatedToast'), 'ok');
           void refreshFleet();
         },
       },
@@ -468,11 +469,11 @@ async function confirmDelete(): Promise<void> {
   try {
     await runGuardedMutation(() => api.deleteDevice(dev.id), {
       isAlive: () => keepAlive.isActive.value && currentDeviceId.value === dev.id,
-      errorTitle: '操作失败',
+      errorTitle: t('detail.opFailed'),
       onSuccess() {
         closeHostTab(dev.id);
         deleteOpen.value = false;
-        toast(`已删除主机 ${dev.name}`, 'ok');
+        toast(t('dev.deletedToast', { name: dev.name }), 'ok');
         void refreshFleet();
         navigate('/');
       },
@@ -484,18 +485,18 @@ async function confirmDelete(): Promise<void> {
 </script>
 
 <template>
-  <div v-if="!currentDeviceId" class="emp-c">缺少主机 ID</div>
+  <div v-if="!currentDeviceId" class="emp-c">{{ t('detail.missingId') }}</div>
 
   <div v-else-if="loadError && !device" class="emp-c">
-    <h3>未找到主机</h3>
+    <h3>{{ t('detail.notFound') }}</h3>
     <p class="mut">{{ loadError }}</p>
     <a href="#/" class="btn bsm bg mt-2">
-      <span v-html="icons.back()" /> 返回列表
+      <span v-html="icons.back()" /> {{ t('detail.backList') }}
     </a>
   </div>
 
   <div v-else-if="loading && !device" class="ld-b">
-    <span class="spinner" /> 加载主机详情…
+    <span class="spinner" /> {{ t('detail.loading') }}
   </div>
 
   <div v-else-if="device">
@@ -508,7 +509,7 @@ async function confirmDelete(): Promise<void> {
             <div class="row gxs wrap">
               <h2 class="page-title">{{ device.name }}</h2>
               <StatusBadge :status="device.status" :extra-text="statusExtra" />
-              <span class="tag num">调度 {{ formatCadence(pollSec) }}/{{ formatCadence(hbSec) }}</span>
+              <span class="tag num">{{ t('dash.cadence', { cadence: `${formatCadence(pollSec)}/${formatCadence(hbSec)}` }) }}</span>
               <span
                 v-for="gid in deviceGroupIds(device)"
                 :key="gid"
@@ -524,33 +525,33 @@ async function confirmDelete(): Promise<void> {
 
         <div class="row gxs wrap">
           <button type="button" class="btn bsm bp" :disabled="healthProbe.running" @click="runHealthProbe">
-            <template v-if="healthProbe.running">检测中…</template>
-            <template v-else><span v-html="icons.activity()" /> 健康检测</template>
+            <template v-if="healthProbe.running">{{ t('detail.probing') }}</template>
+            <template v-else><span v-html="icons.activity()" /> {{ t('dev.healthProbe') }}</template>
           </button>
           <button type="button" class="btn bsm bg" @click="onUpgradeDevice">
-            <span v-html="icons.download()" /> 升级
+            <span v-html="icons.download()" /> {{ t('detail.upgrade') }}
           </button>
           <button type="button" class="btn bsm bg" @click="refreshDevice(false)">
-            <span v-html="icons.refresh()" /> 刷新快照
+            <span v-html="icons.refresh()" /> {{ t('detail.refreshSnap') }}
           </button>
           <button type="button" class="btn bsm bg" @click="onShowInstall">
-            <span v-html="icons.key()" /> 安装指令
+            <span v-html="icons.key()" /> {{ t('detail.installInstr') }}
           </button>
           <a class="btn bsm ba" :href="`#/console?devices=${encodeURIComponent(device.id)}`">
-            <span v-html="icons.console()" /> 批量执行
+            <span v-html="icons.console()" /> {{ t('dash.batchExec') }}
           </a>
-          <button type="button" class="btn bsm bg" title="编辑主机" @click="openEditModal">
-            <span v-html="icons.edit()" /> 编辑
+          <button type="button" class="btn bsm bg" :title="t('dev.editHost')" @click="openEditModal">
+            <span v-html="icons.edit()" /> {{ t('detail.edit') }}
           </button>
-          <button type="button" class="btn bsm bg ter" title="删除主机" @click="deleteOpen = true">
-            <span v-html="icons.trash()" /> 删除
+          <button type="button" class="btn bsm bg ter" :title="t('dev.delHost')" @click="deleteOpen = true">
+            <span v-html="icons.trash()" /> {{ t('detail.delete') }}
           </button>
         </div>
       </div>
 
       <div class="hero-stats mt-2">
         <div class="hero-stat">
-          <span class="mut t2xs">IP / 主机名</span>
+          <span class="mut t2xs">{{ t('detail.ipHostname') }}</span>
           <strong class="mono tsm num">
             <span class="row gxs min-w-0">
               <IpCopy :ip="ips[0]" extra-class="tsm" />
@@ -558,7 +559,7 @@ async function confirmDelete(): Promise<void> {
                 v-if="ips.length > 1"
                 type="button"
                 class="tag tag-accent num"
-                :title="`共 ${ips.length} 个 IP · 点击查看`"
+                :title="t('dev.ipsCountViewTip', { count: ips.length })"
                 @click="onShowIps"
               >
                 +{{ ips.length - 1 }}
@@ -569,7 +570,7 @@ async function confirmDelete(): Promise<void> {
         </div>
 
         <div class="hero-stat">
-          <span class="mut t2xs">CPU / 负载</span>
+          <span class="mut t2xs">{{ t('detail.cpuLoad') }}</span>
           <strong class="mono tsm num">
             {{ device.metrics ? `${clampPercent(device.metrics.cpu_usage).toFixed(1)}%` : '—' }}
             <span class="mut">{{ device.metrics?.load_avg ? `(${device.metrics.load_avg})` : '' }}</span>
@@ -577,7 +578,7 @@ async function confirmDelete(): Promise<void> {
         </div>
 
         <div class="hero-stat">
-          <span class="mut t2xs">内存使用</span>
+          <span class="mut t2xs">{{ t('detail.memUsage') }}</span>
           <strong class="mono tsm num">
             {{
               device.metrics
@@ -590,7 +591,7 @@ async function confirmDelete(): Promise<void> {
         </div>
 
         <div class="hero-stat">
-          <span class="mut t2xs">网络速率</span>
+          <span class="mut t2xs">{{ t('detail.netRate') }}</span>
           <strong class="mono tsm num">
             {{ device.metrics ? `↓ ${formatRate(device.metrics.network_in)} · ↑ ${formatRate(device.metrics.network_out)}` : '—' }}
           </strong>
@@ -602,7 +603,7 @@ async function confirmDelete(): Promise<void> {
     <div class="ws-layout mt-3">
       <aside id="dd-subnav" class="ws-nav card">
         <button
-          v-for="[k, lbl, ic] in SUBNAV_ITEMS"
+          v-for="[k, lbl, ic] in subnavItems"
           :key="k"
           type="button"
           class="ws-nav-item"
@@ -661,20 +662,20 @@ async function confirmDelete(): Promise<void> {
     </div>
 
     <!-- Edit Device Modal -->
-    <AppModal :open="editOpen" :title="`编辑主机 — ${device?.name ?? ''}`" @close="editOpen = false">
+    <AppModal :open="editOpen" :title="t('dev.editHostTitle', { name: device?.name ?? '' })" @close="editOpen = false">
       <form id="dd-edit-dev-form" class="smd" @submit.prevent="submitEdit">
         <div class="field">
-          <label for="dd-ed-name">主机名称</label>
+          <label for="dd-ed-name">{{ t('dev.hostName') }}</label>
           <input id="dd-ed-name" v-model="editName" class="input" type="text" required maxlength="100">
         </div>
         <div class="field">
-          <label for="dd-ed-plat">平台类型</label>
+          <label for="dd-ed-plat">{{ t('dev.platType') }}</label>
           <CustomSelect id="dd-ed-plat" v-model="editPlatform" :options="EDIT_PLAT_OPTS" size="full" />
         </div>
         <div class="field">
-          <label>所属分组 (可多选)</label>
+          <label>{{ t('dev.belongGrps') }}</label>
           <div class="grp-picker">
-            <span v-if="!groups.length" class="mut txs">暂无分组（可在“分组”页创建）</span>
+            <span v-if="!groups.length" class="mut txs">{{ t('dev.noGrpsHint') }}</span>
             <label
               v-for="g in groups"
               :key="g.id"
@@ -692,19 +693,19 @@ async function confirmDelete(): Promise<void> {
         </div>
       </form>
       <template #footer>
-        <button type="button" class="btn bg" @click="editOpen = false">取消</button>
-        <button type="submit" form="dd-edit-dev-form" class="btn bp" :disabled="editSaving">保存修改</button>
+        <button type="button" class="btn bg" @click="editOpen = false">{{ t('dev.cancel') }}</button>
+        <button type="submit" form="dd-edit-dev-form" class="btn bp" :disabled="editSaving">{{ t('dev.saveChanges') }}</button>
       </template>
     </AppModal>
 
     <!-- Delete Device Modal -->
-    <AppModal :open="deleteOpen" title="删除主机" @close="deleteOpen = false">
+    <AppModal :open="deleteOpen" :title="t('dev.delHost')" @close="deleteOpen = false">
       <p>
-        确定移除主机 <strong>{{ device?.name }}</strong> (<span class="mono">{{ device?.id }}</span>) 吗？
+        {{ t('dev.confirmDelSinglePre') }}<strong>{{ device?.name }}</strong> (<span class="mono">{{ device?.id }}</span>){{ t('dev.confirmDelSinglePost') }}
       </p>
       <template #footer>
-        <button type="button" class="btn bg" @click="deleteOpen = false">取消</button>
-        <button type="button" class="btn be" :disabled="deleting" @click="confirmDelete">确认删除</button>
+        <button type="button" class="btn bg" @click="deleteOpen = false">{{ t('dev.cancel') }}</button>
+        <button type="button" class="btn be" :disabled="deleting" @click="confirmDelete">{{ t('dev.confirmDel') }}</button>
       </template>
     </AppModal>
   </div>

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { CanonicalPlatform } from '../utils';
 
 export type DetailTab = 'metrics' | 'terminal' | 'status' | 'tasks';
@@ -67,18 +68,18 @@ export function loadHistory(): string[] {
 export function getPresets(plat: CanonicalPlatform): Array<[string, string, string?]> {
   return plat === 'windows'
     ? [
-        ['系统信息', 'systeminfo', 'cmd'],
-        ['磁盘空间', 'Get-PSDrive -PSProvider FileSystem', 'powershell'],
-        ['内存占用', 'Get-CimInstance Win32_OperatingSystem | Select FreePhysicalMemory,TotalVisibleMemorySize', 'powershell'],
-        ['网络监听', 'Get-NetTCPConnection -State Listen | Select -First 30 LocalAddress,LocalPort,OwningProcess', 'powershell'],
-        ['系统服务', 'Get-Service | Select -First 25 Status,Name', 'powershell'],
+        [t('detail.presetSysInfo'), 'systeminfo', 'cmd'],
+        [t('detail.presetDisk'), 'Get-PSDrive -PSProvider FileSystem', 'powershell'],
+        [t('detail.presetMem'), 'Get-CimInstance Win32_OperatingSystem | Select FreePhysicalMemory,TotalVisibleMemorySize', 'powershell'],
+        [t('detail.presetNet'), 'Get-NetTCPConnection -State Listen | Select -First 30 LocalAddress,LocalPort,OwningProcess', 'powershell'],
+        [t('detail.presetWinSvc'), 'Get-Service | Select -First 25 Status,Name', 'powershell'],
       ]
     : [
-        ['系统信息', plat === 'openwrt' ? 'ubus call system board || uname -a' : 'uname -a'],
-        ['磁盘空间', 'df -h'],
-        ['内存占用', 'free -m 2>/dev/null || vm_stat 2>/dev/null || head -n 6 /proc/meminfo'],
-        ['网络监听', 'ss -tulnp 2>/dev/null || netstat -tuln 2>/dev/null || ip addr'],
-        ['OpenWrt 服务', 'ls /etc/init.d 2>/dev/null || systemctl list-units --type=service --state=running | head -n 20'],
+        [t('detail.presetSysInfo'), plat === 'openwrt' ? 'ubus call system board || uname -a' : 'uname -a'],
+        [t('detail.presetDisk'), 'df -h'],
+        [t('detail.presetMem'), 'free -m 2>/dev/null || vm_stat 2>/dev/null || head -n 6 /proc/meminfo'],
+        [t('detail.presetNet'), 'ss -tulnp 2>/dev/null || netstat -tuln 2>/dev/null || ip addr'],
+        [t('detail.presetOpenwrtSvc'), 'ls /etc/init.d 2>/dev/null || systemctl list-units --type=service --state=running | head -n 20'],
       ];
 }
 

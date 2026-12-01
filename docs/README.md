@@ -1,186 +1,48 @@
-<div align="center">
+# CSLite 文档总索引
 
-# CSLite
+> **适用版本**: `v1.3.1`（服务端契约 `v1` / Agent `v1.3.1`）  
+> **仓库入口**: [English README](../README.md) · [简体中文 README](../README.zh-CN.md)
 
-**Lightweight Multi-Runtime Fleet Control & Remote Execution Platform**
-
-English | [简体中文](./README.zh-CN.md)
-
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.5-339933?logo=node.js&logoColor=white)](#prerequisites)
-[![Rust](https://img.shields.io/badge/Rust-stable-000000?logo=rust&logoColor=white)](#prerequisites)
-[![TypeScript](https://img.shields.io/badge/TypeScript-Hono-3178C6?logo=typescript&logoColor=white)](#architecture-highlights)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](../LICENSE)
-
-<img src="./screenshots/01-devices.png" alt="CSLite Fleet Management" width="100%" />
-
-</div>
+本文档目录按 **单一事实源（SSOT）** 原则组织：架构、部署、接口参考、开发规范各归其位，避免多处重复维护导致的文档漂移。
 
 ---
 
-CSLite is built for resource-constrained nodes and serverless environments — zero Redis, zero external message queues. Its portable Web Standards server (`TypeScript + Hono`) deploys identically to **Node.js**, **Cloudflare Workers + D1**, and **Tencent Cloud SCF**, while cross-platform agents run smoothly on **Linux**, **OpenWrt** (both static Rust binary and BusyBox POSIX Lite shell), **Alpine**, **macOS**, **Windows**, and **Android (Termux)**.
+## 1. 架构设计（`architecture/`）
 
----
+| 文档 | 内容摘要 |
+| :--- | :--- |
+| [系统架构总览](./architecture/overview.md) | 多运行时 Hono 控制面、HTTPS/HTTP 分层路由、无 Redis 惰性调度与状态收敛 |
+| [数据模型与 Schema](./architecture/data-models.md) | 16 张核心表完整字段定义、ER 图与 SQLite/MySQL 方言兼容规则 |
+| [Agent 生命周期与自升级](./architecture/agent-lifecycle.md) | 单进程 `cslite-agent`、统一 `config.env`、15 秒预检自升级、R2/COS 资产分发与 `/t-XXXXXX` 授权码 |
+| [Web 前端架构](./architecture/web-ui.md) | Vue 3 + Composables、SWR 本地缓存、增量同步、中英双语 i18n 与哈希静态资源缓存 |
 
-## Screenshots
+## 2. 部署与安全（`deploy/`）
 
-| Cluster Overview | Host Detail & Telemetry |
-| :---: | :---: |
-| <img src="./screenshots/02-overview.png" alt="Cluster Overview" /> | <img src="./screenshots/03-device-detail.png" alt="Host Detail & Telemetry" /> |
-| **Online Terminal** | **Batch Console & Output Diff** |
-| <img src="./screenshots/04-terminal.png" alt="Online Terminal" /> | <img src="./screenshots/05-console.png" alt="Batch Console & Output Diff" /> |
-| **Logs Center** | **System Settings & Retention** |
-| <img src="./screenshots/06-logs.png" alt="Logs Center" /> | <img src="./screenshots/07-settings.png" alt="System Settings & Retention" /> |
+| 文档 | 内容摘要 |
+| :--- | :--- |
+| [Node.js 与 Docker 部署](./deploy/node-docker.md) | 本地 `node:sqlite`、Docker 多阶段镜像、MySQL 8.x 与 Turso 配置 |
+| [Cloudflare Workers + D1 + R2](./deploy/cloudflare-workers.md) | Fork 导入 / Wrangler CLI 部署、R2 资产桶、国内腾讯云 CDN + 海外直连分线路与 HTTP/HTTPS 分层 |
+| [腾讯云 SCF + CDN 部署](./deploy/tencent-scf.md) | Web 函数 / 事件函数打包上传、MySQL/Turso、回源鉴权与零 CLS 计费避坑 |
+| [跨平台 Agent 部署](./deploy/agents.md) | Linux (`systemd`/`OpenRC`)、OpenWrt (`procd`/UCI/Lite/`.ipk`)、macOS (`launchd`)、Windows (SCM)、Android 与 CLI 速查 |
+| [安全加固与防扫描规则](./deploy/security-hardening.md) | 应用层零 DB 前置拦截、最小权限密钥、Cloudflare WAF / Rate Limiting 与腾讯云 CDN 防刷配置 |
 
-<p align="center">
-  <strong>Mobile Responsive View</strong><br /><br />
-  <img src="./screenshots/08-mobile-devices.png" width="320" alt="Mobile Host Management" />
-</p>
+## 3. 协议与契约参考（`reference/`）
 
----
+| 文档 | 内容摘要 |
+| :--- | :--- |
+| [权限与认证机制](./reference/api/permissions.md) | Session Cookie + CSRF、Bearer、`ak_live_*`、`ak_dev_*` 权限矩阵 |
+| [认证与用户 API](./reference/api/auth.md) | `/api/auth/*`（登录、改密、API Key、用户管理）与 `/t-XXXXXX` 授权码 |
+| [设备与分组 API](./reference/api/devices.md) | `/api/devices/*`（含 `since`/`active_ids` 增量同步、健康历史、升级触发）与 `/api/groups/*` |
+| [命令与日志 API](./reference/api/commands.md) | `/api/commands/*`（`immediate`/`once`/`cron`）与 `/api/logs/*` |
+| [系统设置与存储 API](./reference/api/system.md) | `/api/system/info`、运行时设置覆盖、R2/COS 资产存储配置与日志清理 |
+| [Agent 通信协议](./reference/agent-protocol.md) | `/api/agent/*`（注册、心跳、拉取、上报、升级状态、Release 同步与下载） |
+| [MCP 与 Agent Skill](./reference/mcp-and-skills.md) | 远程 Streamable HTTP `/mcp`、`/.well-known/mcp.json`、本地 stdio MCP 与 `cslite-remote` Skill |
+| [环境变量参考](./reference/environment.md) | 全量 Server & Agent 环境变量（对齐 `server/src/config.ts` 与 `agent-rs/src/config.rs`） |
+| [错误码参考](./reference/error-codes.md) | 统一信封 `ApiEnvelope<T>` 与 `ErrorCode` 枚举（对齐 `shared/types.ts`） |
 
-## Key Features
+## 4. 开发规范与演进（`development/`）
 
-- **Multi-Runtime Server (`server/`)**
-  - **Node.js / Docker**: Built-in `node:sqlite` out of the box (Node `>= 22.5`), plus MySQL 8.x and Turso HTTP drivers.
-  - **Cloudflare Workers**: Native Cloudflare D1 binding or Turso with zero Node runtime dependencies.
-  - **Tencent Cloud SCF + CDN**: Supports Web Function (`scf_bootstrap` on port `9000`) and APIGW Event handler (`scf.main_handler`) behind Tencent Cloud CDN with origin-secret protection.
-- **Single-File Zero-CDN Web UI (`web/`)**
-  - Bundled into a single self-contained HTML artifact (`web/dist/index.html` & `server/src/ui-bundle.ts`) with zero external fonts or scripts, supporting Dark / Light / System themes and mobile screens.
-  - **Fleet Host List & Health Timeline**: Customizable table columns (`Host`, `Poll Health`, `IP`, `Groups`, `Resource Load`), full-width 60-slot passive poll health matrix, zero-flicker inline expandable detail drawers, Hour/Day (`1h / 24h / 7d / 30d`) health timelines on Overview & Host Detail, click-to-copy IPv4/IPv6 addresses, and searchable multi-IP modal (up to 128 interface IPs per host).
-  - **Online Terminal & Multi-Host Console**: Real-time command polling, multi-tab interactive command history, preset OS shortcuts, concurrent device/group targeting, and line-by-line **Output Diff**.
-  - **Scheduling, Logs & System Retention**: `immediate`, `once`, and 5-field timezone-aware `cron` schedules; centralized Logs Center with click-to-preview rows, page size selector (`10 / 25 / 50 / 100`), throttled `heartbeat` telemetry logs, and configurable log retention + one-click cleanup.
-- **Cross-Platform Agents (`agent-rs/` & `agent/`)**
-  - **Unified Single Version Source (`agent/VERSION`)**: Build and release workflows automatically keep the Rust static binary (`agent-rs/`), OpenWrt POSIX Lite script (`/agent-lite.sh`), PowerShell Lite script (`/agent-lite.ps1`), and `.ipk` package synchronized (`v1.3.1`).
-  - **Service Integration**: Native management via `systemd` (`--user` or system), OpenWrt `procd` + UCI, OpenRC (Alpine), macOS `launchd`, Windows Service SCM, and Android Termux/root hooks.
-  - **Server-Hosted Install & Self-Upgrade**: Zero-DB cached script routes (`/i`, `/i.ps1`, `/ia`, `/u`, `/u.ps1`, `/agent-lite.sh`, `/agent-lite.ps1`) with OpenWrt BusyBox fallback (`curl -> uclient-fetch -> wget -> openssl s_client`) and `HUP`/`TERM`-safe background self-upgrade.
-
----
-
-## Quick Start
-
-### Prerequisites
-
-- **Node.js `>= 22.5`** (uses built-in `node:sqlite`)
-- **Rust toolchain (`cargo` / `rustc`)** (only needed when building `agent-rs` binaries locally)
-
-### Start the Server Locally
-
-```bash
-# 1. Install Node dependencies
-make install
-
-# 2. Build single-file Web UI and start Node dev server (SQLite: ./data/cslite.db)
-make dev
-```
-
-Open `http://127.0.0.1:9000` in your browser. Default admin credentials: `admin` / `admin` (override via `CSLITE_ADMIN_PASSWORD` in production or change immediately in **Settings**).
-
-### Common `Makefile` Targets
-
-```bash
-make build-web          # Assemble modular agent scripts & bundle web/dist/index.html + server/src/ui-bundle.ts
-make typecheck          # Run strict TypeScript type checks (server + web)
-make dev                # Start local Node server with watch mode
-make dev-worker         # Run Cloudflare Workers locally (wrangler dev)
-make deploy-worker      # Build Web UI and deploy to Cloudflare Workers
-make build-scf          # Package Tencent Cloud SCF bundle -> deploy/scf/dist/cslite-scf.zip
-make build-agent        # Build Rust cslite-daemon + cslite-agent binaries for the host OS/arch
-make build-agent-all    # Cross-compile Rust musl binaries for Linux (amd64/arm64/armv7) -> dist/agent/
-make build-openwrt-ipk  # Build OpenWrt .ipk packages -> dist/openwrt/
-make docker-build       # Build multi-stage Node 22 Alpine Docker image
-make test               # Run build-web + typecheck + vitest + cargo test (tls & no-tls)
-```
-
-### Connect & Upgrade Agents
-
-Bind a device in the Web UI to receive its device-scoped API key (`ak_dev_...`) and one-line installer command:
-
-```bash
-# Linux / OpenWrt / macOS (auto-selects Rust daemon+agent binary or BusyBox Lite script)
-curl -fsSL https://your-cslite-host/i | sh -s -- <api_key> [device_id] [name]
-
-# Trigger in-place self-upgrade via UI "Upgrade Agent" button or /u script
-sh /path/to/upgrade.sh --server https://your-cslite-host --version latest
-```
-
-```powershell
-# Windows (PowerShell)
-irm https://your-cslite-host/i.ps1 | iex
-```
-
----
-
-## Architecture Highlights
-
-- **Serverless-Friendly Lazy Scheduling**: No long-running scheduler or Redis required. Scheduled `once` and 5-field `cron` commands store `next_run_at`; when an agent polls `/api/agent/commands`, due executions are lazily instantiated with a unique `(command_id, scheduled_for)` constraint and claimed atomically via `UPDATE execution_results SET status = 'running' ... WHERE id = ? AND status = 'queued'`.
-- **Lazy Timeout Reaping**: `reapTimedOutExecutions` marks timed-out running tasks during command polling/inspection and reconciles parent execution and non-cron command states.
-- **Zero-External-Asset Frontend**: Built with `esbuild` into a single `UI_HTML` string served directly from Worker / SCF / Node memory.
-- **Security & Auth**: Browser sessions use `cslite_session` HttpOnly cookies (with same-origin / JSON header CSRF checks) or Bearer tokens; agents and programmatic callers authenticate via `X-API-Key` (`ak_dev_*` device-bound or `ak_live_*` scoped keys).
-
----
-
-## Documentation Index
-
-- **Deployment & Security Guides**:
-  - Full Deployment Overview (Node / Docker / Multi-Platform Agents): [`docs/deploy.md`](./deploy.md)
-  - **Cloudflare Workers + D1 Guide** (Fork import vs Local Clone + split-routing CDN): [`docs/deploy-workers.md`](./deploy-workers.md)
-  - **Tencent Cloud SCF + CDN Guide** (Fork vs Local zip packaging + origin-secret): [`docs/deploy-scf.md`](./deploy-scf.md)
-  - **Security & Anti-Scanning Rules** (Cloudflare WAF / Tencent CDN / App hardening): [`docs/security-hardening.md`](./security-hardening.md)
-- **Server Architecture & Schema**:
-  - [`docs/server/overview.md`](./server/overview.md)
-  - [`docs/server/data-models.md`](./server/data-models.md)
-- **Server API Reference**:
-  - Auth & Users (`/api/auth/*`): [`docs/server/api/auth.md`](./server/api/auth.md)
-  - Devices & Groups (`/api/devices/*`, `/api/groups/*`): [`docs/server/api/devices.md`](./server/api/devices.md)
-  - Commands & Executions (`/api/commands/*`): [`docs/server/api/commands.md`](./server/api/commands.md)
-  - Permissions & Auth Model: [`docs/server/api/permissions.md`](./server/api/permissions.md)
-- **Agent Protocol Reference** (`/api/agent/*`): [`docs/agent/api.md`](./agent/api.md)
-- **Development & Operations**:
-  - Environment Variables: [`docs/development/environment.md`](./development/environment.md)
-  - Error Codes: [`docs/development/error-codes.md`](./development/error-codes.md)
-  - Best Practices: [`docs/development/best-practices.md`](./development/best-practices.md)
-  - Plans: [`docs/development/plans.md`](./development/plans.md)
-  - Important Notes (中文): [`docs/注意事项.md`](./注意事项.md)
-
----
-
-## Project Structure
-
-```text
-├── shared/                    # Frozen v1 TypeScript DTOs & error codes shared across runtimes
-│   └── types.ts
-├── server/                    # Multi-runtime Hono backend (TypeScript)
-│   ├── migrations/            # Cloudflare D1 SQL migrations
-│   ├── src/
-│   │   ├── app.ts             # Portable Web-Standards Hono router & script endpoints
-│   │   ├── config.ts          # Runtime-agnostic config loader
-│   │   ├── entry-node.ts      # Node.js entry (node:sqlite / MySQL / Turso)
-│   │   ├── entry-worker.ts    # Cloudflare Workers entry (D1 / Turso)
-│   │   ├── entry-scf.ts       # Tencent Cloud SCF APIGW handler
-│   │   ├── db/                # SQL drivers (d1 / node-sqlite / mysql / turso) & migrations
-│   │   ├── lib/               # Crypto, Cron parser, timezone, cleanup & reconciliation
-│   │   ├── middleware/        # Cookie / Bearer / API key auth & CSRF protection
-│   │   └── routes/            # auth / devices / groups / commands / agent / logs / system
-│   ├── test/                  # Vitest API, adapter & concurrency suites
-│   └── wrangler.toml          # Cloudflare Workers & D1 config
-├── web/                       # Single-file SPA frontend (TypeScript + CSS)
-│   ├── build.mjs              # esbuild bundler & modular agent script assembler
-│   ├── src/                   # Router, API client, components & views
-│   └── test/                  # Web build & component unit tests
-├── agent-rs/                  # Cross-platform Rust agent & daemon (cslite-agent / cslite-daemon)
-│   ├── Cargo.toml             # Rust workspace & optional reqwest-tls feature
-│   └── src/                   # Core agent runtime, daemon supervisor & metrics
-├── agent/                     # Agent version source, OpenWrt & modular scripts
-│   ├── VERSION                # Single version source synced across Rust, Shell, PS1 & IPK
-│   ├── openwrt/               # procd init, UCI config, modular lite/ sources & build-ipk.sh
-│   └── scripts/               # Modular install/, upgrade/, upgrade.ps1 & cslite-agent-lite.ps1
-├── deploy/                    # Container & SCF packaging
-│   ├── docker/Dockerfile      # Multi-stage Node 22 Alpine image
-│   └── scf/                   # Tencent Cloud SCF bootstrap & bundler
-├── docs/                      # Documentation, screenshots & bilingual READMEs
-│   ├── README.md              # English README
-│   ├── README.zh-CN.md        # 简体中文 README
-│   └── screenshots/           # Desktop & mobile UI screenshots
-├── Makefile
-└── package.json
-```
+| 文档 | 内容摘要 |
+| :--- | :--- |
+| [架构不变量与最佳实践](./development/invariants.md) | 跨运行时约束、SQL 方言红线、脚本单文件原则与代码阅读坐标（给人与 AI 共同使用） |
+| [路线图与版本状态](./development/roadmap.md) | `v1.3.1` 已落地能力清单与后续规划 |

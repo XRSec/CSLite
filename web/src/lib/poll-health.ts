@@ -1,5 +1,6 @@
 import type { DeviceDTO } from '../../../shared/types';
 import type { PollSlotState } from '../components/badges';
+import { t } from '../i18n';
 import { esc } from '../utils';
 
 export type { PollSlotState };
@@ -25,7 +26,7 @@ export function groupPillsHtml(
   const pills = shown
     .map((gid) => {
       const name = groupNameFn(gid);
-      return `<button type="button" class="grp-pill ${groupToneClass(gid)}" data-filter-grp="${esc(gid)}" title="按分组筛选: ${esc(name)}"><span class="grp-pill-txt">${esc(name)}</span></button>`;
+      return `<button type="button" class="grp-pill ${groupToneClass(gid)}" data-filter-grp="${esc(gid)}" title="${esc(t('health.filterByGroup', { name }))}"><span class="grp-pill-txt">${esc(name)}</span></button>`;
     })
     .join('');
   const more = rest.length
@@ -78,14 +79,14 @@ export function derivePollHealth(
   schedule?: PollSchedule,
 ): PollHealth {
   if (device.status !== 'online' && device.status !== 'busy') {
-    return pollResult(0, '离线 · 无轮询请求', 'err');
+    return pollResult(0, t('health.offlineNoPoll'), 'err');
   }
   const { healthyMaxSec, warnMaxSec } = resolvePollThresholds(schedule);
   const lastMs = device.last_seen ? Date.parse(device.last_seen) : Number.NaN;
   const ageSec = Number.isNaN(lastMs) ? Number.POSITIVE_INFINITY : Math.max(0, (nowMs - lastMs) / 1000);
-  if (ageSec <= healthyMaxSec) return pollResult(100, '健康 · 轮询活跃', 'ok');
-  if (ageSec <= warnMaxSec) return pollResult(65, '延迟 · 轮询变慢', 'warn');
-  return pollResult(25, '超时 · 久未轮询', 'err');
+  if (ageSec <= healthyMaxSec) return pollResult(100, t('health.healthyActive'), 'ok');
+  if (ageSec <= warnMaxSec) return pollResult(65, t('health.delayedSlow'), 'warn');
+  return pollResult(25, t('health.timeoutNoPoll'), 'err');
 }
 
 /** Derive chronological (oldest->newest) N-slot polling history states for Uptime-style strip. */

@@ -1,6 +1,7 @@
 import type { CreateDeviceResponse, DeviceAuthCodeResponse, PlatformType } from '../../../shared/types';
 import { api, ApiError } from '../api';
 import { isSessionCurrent, sessionEpoch } from '../composables/useSession';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { navigate, routeState } from '../router';
 import { copyText, openModal, registerCleanup, state, toast } from '../state';
@@ -40,11 +41,13 @@ export interface InstallModalParams {
   expiresAt?: string;
 }
 
-const TABS: Array<{ id: InstallTabId; label: string; note: string }> = [
-  { id: 'unix', label: 'UNIX (Linux / OpenWrt / macOS)', note: '自动识别 OS/Init，小闪存自动切 Lite。' },
-  { id: 'windows', label: 'Windows (PowerShell)', note: '自动识别架构，部署探针或 Lite 计划任务。' },
-  { id: 'android', label: 'Android (Termux / Root)', note: '自动识别 Termux 与 Root 后台启动。' },
-];
+function getInstallTabs(): Array<{ id: InstallTabId; label: string; note: string }> {
+  return [
+    { id: 'unix', label: 'UNIX (Linux / OpenWrt / macOS)', note: t('install.noteUnix') },
+    { id: 'windows', label: 'Windows (PowerShell)', note: t('install.noteWin') },
+    { id: 'android', label: 'Android (Termux / Root)', note: t('install.noteAndroid') },
+  ];
+}
 
 export async function computeTotp6Local(secretHex: string, step: number): Promise<string | null> {
   if (typeof window === 'undefined' || !window.crypto?.subtle || !secretHex) return null;
@@ -95,7 +98,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
   let authCodeError = '';
   let detectedOnline = false;
   let checkingOnline = false;
-  const waitMsg = '待连接探针';
+  const waitMsg = t('install.waitAgent');
   let footStatus = waitMsg;
 
   const resolveDeviceKey = async (rotate = false, keepRotating = false): Promise<void> => {
@@ -111,7 +114,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
     } catch (err) {
       if (!isAlive()) return;
       if (!rotate) activeKey = '';
-      autoKeyError = err instanceof ApiError ? err.message : '自动获取部署密钥失败，请重试';
+      autoKeyError = err instanceof ApiError ? err.message : t('install.keyFetchErr');
     } finally {
       if (rotate && !keepRotating) rotating = false;
     }
@@ -142,17 +145,22 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
   const detectorBarHtml = () =>
     hRow(
       detectedOnline
-        ? '<span class="bdg bd-ok"><span class="dot dot-pulse"></span>已检测到上线</span>'
-        : `<span class="bdg bd-wn"><span class="dot"></span>${checkingOnline ? '正在检测上线…' : '等待主机上线…'}</span>`,
+        ? `<span class="bdg bd-ok"><span class="dot dot-pulse"></span>${esc(t('install.detectedOnline'))}</span>`
+        : `<span class="bdg bd-wn"><span class="dot"></span>${esc(checkingOnline ? t('install.checkingOnline') : t('install.waitingOnline'))}</span>`,
     ) +
     hRow(
       detectedOnline
-        ? btn('进入主机管理 →', 'data-enter-host', 'bsm bp')
-        : btn(checkingOnline ? '检测中…' : `${icons.refresh()} 检测上线状态`, `data-check-online${checkingOnline ? ' disabled' : ''}`, 'bsm ba'),
+        ? btn(esc(t('install.enterHostArrow')), 'data-enter-host', 'bsm bp')
+        : btn(
+            checkingOnline ? esc(t('detail.probing')) : `${icons.refresh()} ${esc(t('install.checkOnline'))}`,
+            `data-check-online${checkingOnline ? ' disabled' : ''}`,
+            'bsm ba',
+          ),
     );
 
   const renderInner = () => {
-    const activeMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0];
+    const tabs = getInstallTabs();
+    const activeMeta = tabs.find((tb) => tb.id === activeTab) ?? tabs[0];
     const altCmds = noCurlCmds();
     const shortCurl = `curl ${window.location.host}/i | sh`;
     const interactiveCurl = `curl ${window.location.host}/i | sh`;
@@ -161,15 +169,15 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
       (60 - (Math.floor(Date.now() / 1000) % 60) || 60);
     const authCodeHtml = authCode?.enabled
       ? `<div class="card card-inset sxs">${hRb(
-          `<span><strong>动态授权码（每分钟轮换）</strong> ${hTag(`剩余 ${authCode.remaining_uses}/${authCode.max_uses} 次`, 'tag-clay')}</span>${hRow(`${hMs(`<span id="inst-auth-sec">${authValidSec}</span>s 后换码 · 截止 ${esc(formatDate(authCode.expires_at || ''))}`, 't2xs')}${btn(authCodeLoading ? '处理中…' : '关闭授权码', `data-disable-auth-code${authCodeLoading ? ' disabled' : ''}`, 'b2x bg')}`)}`,
+          `<span><strong>${esc(t('install.authCodeTitle'))}</strong> ${hTag(esc(t('install.authRemaining', { rem: authCode.remaining_uses, max: authCode.max_uses })), 'tag-clay')}</span>${hRow(`${hMs(`<span id="inst-auth-sec">${authValidSec}</span>${esc(t('install.authRotatePrefix'))}${esc(formatDate(authCode.expires_at || ''))}`, 't2xs')}${btn(esc(authCodeLoading ? t('install.processing') : t('install.disableAuth')), `data-disable-auth-code${authCodeLoading ? ' disabled' : ''}`, 'b2x bg')}`)}`,
           'wrap gxs',
-        )}<div class="row rb gxs"><code id="inst-auth-code" title="点击或双击复制授权码" style="font-size:1.35rem;letter-spacing:.22em;font-weight:700;cursor:pointer">${esc(authCode.code || '------')}</code>${btn('复制授权码', 'data-copy-auth-code title="点击或双击复制"', 'bxs bg')}</div><div class="t2xs mut">终端执行（支持单机/双击命令行或点“复制”，输入 6 位数字；或在登录页切“授权码”兑换）：</div>${codeBoxHtml(shortCurl, 'data-copy-auth-short', 'data-auth-short-code')}${codeBoxHtml(interactiveCurl, 'data-copy-auth-interactive', 'data-auth-interactive-code')}</div>`
+        )}<div class="row rb gxs"><code id="inst-auth-code" title="${esc(t('install.copyAuthTip'))}" style="font-size:1.35rem;letter-spacing:.22em;font-weight:700;cursor:pointer">${esc(authCode.code || '------')}</code>${btn(esc(t('install.copyAuth')), `data-copy-auth-code title="${esc(t('install.copyClickTip'))}"`, 'bxs bg')}</div><div class="t2xs mut">${esc(t('install.authGuide'))}</div>${codeBoxHtml(shortCurl, 'data-copy-auth-short', 'data-auth-short-code')}${codeBoxHtml(interactiveCurl, 'data-copy-auth-interactive', 'data-auth-interactive-code')}</div>`
       : authCodeError
-        ? `<div class="alert alert-warn row rb wrap gxs"><span>${esc(authCodeError)}</span>${btn('重试开启授权码', 'data-enable-auth-code', 'bxs ba')}</div>`
+        ? `<div class="alert alert-warn row rb wrap gxs"><span>${esc(authCodeError)}</span>${btn(esc(t('install.retryAuth')), 'data-enable-auth-code', 'bxs ba')}</div>`
         : '';
 
     const helperActionsHtml = hRb(
-      `${altCmds.length ? `<button type="button" class="link-btn txs" data-toggle-nocurl>${showNoCurl ? '收起备用命令' : 'OpenWrt without curl?'}</button>` : '<span></span>'}${!authCode?.enabled ? btn(authCodeLoading ? '开启中…' : '开启 6 位授权码 (5分钟)', `data-enable-auth-code${authCodeLoading ? ' disabled' : ''}`, 'bxs ba') : ''}`,
+      `${altCmds.length ? `<button type="button" class="link-btn txs" data-toggle-nocurl>${esc(showNoCurl ? t('install.hideAltCmds') : 'OpenWrt without curl?')}</button>` : '<span></span>'}${!authCode?.enabled ? btn(esc(authCodeLoading ? t('install.enabling') : t('install.enableAuth')), `data-enable-auth-code${authCodeLoading ? ' disabled' : ''}`, 'bxs ba') : ''}`,
       'wrap gxs',
     );
 
@@ -178,7 +186,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
         altCmds.length && showNoCurl
           ? altCmds.map((alt, i) => codeBoxHtml(alt.command, `data-copy-alt="${i}"`, `data-alt-code="${i}"`)).join('') +
             (activeTab === 'unix'
-              ? hStk(`${hMut('无 HTTPS 路由器 SSH 推送：', 't2xs')}${codeBoxHtml(getSshPushCmd(), 'data-copy-ssh-push', 'data-ssh-push-code')}`, 'sxs mt-1')
+              ? hStk(`${hMut(esc(t('install.sshPushNote')), 't2xs')}${codeBoxHtml(getSshPushCmd(), 'data-copy-ssh-push', 'data-ssh-push-code')}`, 'sxs mt-1')
               : '')
           : ''
       }`,
@@ -186,39 +194,39 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
     );
 
     const keyAlertHtml = autoKeyError
-      ? `<div class="alert alert-warn row rb wrap gxs"><span>${esc(autoKeyError)}</span>${btn(`${icons.refresh()} ${activeKey ? '重试轮换' : '重试自动获取密钥'}`, 'data-retry-auto-key', 'bxs ba')}</div>`
+      ? `<div class="alert alert-warn row rb wrap gxs"><span>${esc(autoKeyError)}</span>${btn(`${icons.refresh()} ${esc(activeKey ? t('install.retryRotate') : t('install.retryAutoKey'))}`, 'data-retry-auto-key', 'bxs ba')}</div>`
       : '';
 
     const rotateAlertHtml = confirmRotate
-      ? `<div class="alert alert-warn row rb wrap gxs"><span>轮换后该主机旧密钥将立即失效，不影响其他主机</span>${hRow(`${btn(rotating ? '轮换中…' : '确认轮换', `data-confirm-rotate${rotating ? ' disabled' : ''}`, 'bxs be')}${btn('取消', 'data-cancel-rotate', 'bxs bg')}`)}</div>`
+      ? `<div class="alert alert-warn row rb wrap gxs"><span>${esc(t('install.rotateWarn'))}</span>${hRow(`${btn(esc(rotating ? t('install.rotating') : t('install.confirmRotate')), `data-confirm-rotate${rotating ? ' disabled' : ''}`, 'bxs be')}${btn(esc(t('dev.cancel')), 'data-cancel-rotate', 'bxs bg')}`)}</div>`
       : '';
 
-    const keyLabel = activeKeyPrefix || (activeKey ? `${activeKey.slice(0, 12)}...` : '获取中…');
+    const keyLabel = activeKeyPrefix || (activeKey ? `${activeKey.slice(0, 12)}...` : t('install.fetching'));
     const metaPairs: Array<[string, string]> = [
-      ['主机 ID', hMono(esc(params.deviceId))],
-      ['主机名称', esc(params.name)],
-      ['服务端', hMono(esc(origin))],
+      [t('dev.hostId'), hMono(esc(params.deviceId))],
+      [t('dev.hostName'), esc(params.name)],
+      [t('install.server'), hMono(esc(origin))],
       [
-        '专属密钥',
+        t('install.dedicatedKey'),
         hRw(
-          `${hMono(esc(keyLabel))}${hTag('单机绑定')}${btn('轮换密钥', `data-ask-rotate${rotating ? ' disabled' : ''}`, 'b2x bg')}`,
+          `${hMono(esc(keyLabel))}${hTag(esc(t('install.singleHostBind')))}${btn(esc(t('install.rotateKey')), `data-ask-rotate${rotating ? ' disabled' : ''}`, 'b2x bg')}`,
           'gxs',
         ),
       ],
     ];
-    if (params.expiresAt) metaPairs.push(['Token 过期', esc(formatDate(params.expiresAt))]);
+    if (params.expiresAt) metaPairs.push([t('install.tokenExp'), esc(formatDate(params.expiresAt))]);
 
     return hStk(
-      `<div class="row rb wrap gxs card card-inset" id="inst-detector-bar">${detectorBarHtml()}</div>${infoGridHtml(metaPairs)}${rotateAlertHtml}${keyAlertHtml}${tabsHtml(TABS.map((t) => [t.id, t.label]), activeTab, 'data-tab')}${hRb(`${hMs(esc(activeMeta.note))}${activeTab !== 'windows' ? tabsHtml([['curl', 'curl'], ['wget', 'wget']], fetchMethod, 'data-fetch-method', true) : ''}`, 'wrap gxs')}${codeBoxHtml(getCmd(), 'data-copy-cmd', 'data-cmd-code')}${altHtml}`,
+      `<div class="row rb wrap gxs card card-inset" id="inst-detector-bar">${detectorBarHtml()}</div>${infoGridHtml(metaPairs)}${rotateAlertHtml}${keyAlertHtml}${tabsHtml(tabs.map((tb) => [tb.id, tb.label]), activeTab, 'data-tab')}${hRb(`${hMs(esc(activeMeta.note))}${activeTab !== 'windows' ? tabsHtml([['curl', 'curl'], ['wget', 'wget']], fetchMethod, 'data-fetch-method', true) : ''}`, 'wrap gxs')}${codeBoxHtml(getCmd(), 'data-copy-cmd', 'data-cmd-code')}${altHtml}`,
       'ssm',
     );
   };
 
   openModal({
-    title: `绑定主机 / 部署探针 — ${params.name}`,
+    title: t('install.modalTitle', { name: params.name }),
     wide: true,
     bodyHtml: '<div id="inst-modal-wrap"></div>',
-    footerHtml: hRb(`<span id="inst-foot-status" class="txs mut">${esc(footStatus)}</span>${hRow(`${btn('进入主机管理', 'data-enter-host-ft', 'bsm ba')}${btn('完成', 'data-modal-done', 'bsm bg')}`)}`, 'flex-1 wrap gxs'),
+    footerHtml: hRb(`<span id="inst-foot-status" class="txs mut">${esc(footStatus)}</span>${hRow(`${btn(esc(t('install.enterHost')), 'data-enter-host-ft', 'bsm ba')}${btn(esc(t('install.done')), 'data-modal-done', 'bsm bg')}`)}`, 'flex-1 wrap gxs'),
     onMount(panel, close) {
       const wrap = panel.querySelector('#inst-modal-wrap') as HTMLElement;
       let authCodeTimer: number | null = null;
@@ -246,9 +254,9 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
 
       const syncFooter = (customMsg?: string) => {
         footStatus = detectedOnline
-          ? '已检测到上线'
+          ? t('install.detectedOnline')
           : checkingOnline
-            ? '正在检测上线…'
+            ? t('install.checkingOnline')
             : (customMsg ?? waitMsg);
         const ftSt = panel.querySelector('#inst-foot-status');
         const ftBtn = panel.querySelector('[data-enter-host-ft]');
@@ -344,17 +352,17 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
           if (dev.status === 'online' || dev.status === 'busy') {
             detectedOnline = true;
             syncDetector();
-            toast(`主机 "${dev.name}" 已上线`, 'ok');
+            toast(t('install.hostOnlineToast', { name: dev.name }), 'ok');
           } else {
-            syncDetector(manual ? '暂未检测到上线，请确认脚本已执行' : undefined);
-            if (manual) toast('暂未检测到上线', 'info');
+            syncDetector(manual ? t('install.notOnlineYet') : undefined);
+            if (manual) toast(t('install.notOnlineToast'), 'info');
           }
         } catch (err) {
           if (!isAlive()) return;
           checkingOnline = false;
           if (manual) {
-            syncDetector('检测失败，请重试');
-            toast(err instanceof ApiError ? err.message : '检测失败', 'err');
+            syncDetector(t('install.checkFailRetry'));
+            toast(err instanceof ApiError ? err.message : t('install.checkFail'), 'err');
           }
         } finally {
           pollOnlineInflight = false;
@@ -410,7 +418,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
           }
           if (!isAlive()) return;
           paint();
-          if (!autoKeyError) toast('已轮换该主机专属密钥', 'ok');
+          if (!autoKeyError) toast(t('install.keyRotatedToast'), 'ok');
         });
         on(wrap, '[data-retry-auto-key]', async (el) => {
           if (rotating) return;
@@ -420,7 +428,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
           await resolveDeviceKey(wasRotate);
           if (!isAlive()) return;
           paint();
-          if (wasRotate && !autoKeyError) toast('已轮换该主机专属密钥', 'ok');
+          if (wasRotate && !autoKeyError) toast(t('install.keyRotatedToast'), 'ok');
         });
         on(wrap, '[data-enter-host]', enterHost);
         on(wrap, '[data-check-online]', () => void pollOnline(true));
@@ -433,7 +441,7 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
           const now = Date.now();
           if (now - lastCodeCopyAt < 800) return;
           lastCodeCopyAt = now;
-          void copyText(code, '已复制 6 位授权码', 'auth-code');
+          void copyText(code, t('install.copiedAuthToast'), 'auth-code');
         };
         for (const evName of ['click', 'dblclick'] as const) {
           on(wrap, '[data-copy-auth-code]', (_el, ev) => copyAuthDigits(ev), evName);
@@ -451,10 +459,10 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
             authCode = res;
             lastSyncedStep = Math.floor(Date.now() / ((res.step_seconds || 60) * 1000));
             startAuthTimer();
-            toast('已开启 6 位动态授权码（每分钟轮换）', 'ok');
+            toast(t('install.enabledAuthToast'), 'ok');
           } catch (err) {
             if (!isAlive() || seq !== authCodeSeq) return;
-            authCodeError = err instanceof ApiError ? err.message : '开启授权码失败';
+            authCodeError = err instanceof ApiError ? err.message : t('install.enableAuthErr');
           } finally {
             authCodeLoading = false;
             if (isAlive()) paint();
@@ -471,10 +479,10 @@ export async function showInstallModal(params: InstallModalParams): Promise<void
             authCode = { enabled: false, step_seconds: 60, max_uses: 5, remaining_uses: 0 };
             authCodeError = '';
             stopAuthTimer();
-            toast('已关闭授权码接入', 'info');
+            toast(t('install.disabledAuthToast'), 'info');
           } catch (err) {
             if (!isAlive() || seq !== authCodeSeq) return;
-            authCodeError = err instanceof ApiError ? err.message : '关闭授权码失败';
+            authCodeError = err instanceof ApiError ? err.message : t('install.disableAuthErr');
           } finally {
             authCodeLoading = false;
             if (isAlive()) paint();

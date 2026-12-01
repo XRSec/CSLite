@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
+import { t } from '../../i18n';
 
 const props = withDefaults(
   defineProps<{
@@ -69,7 +70,7 @@ onBeforeUnmount(unbindKey);
       <div ref="panelRef" class="m-pan" :class="{ 'm-wd': wide }" role="dialog" aria-modal="true" tabindex="-1">
         <div class="m-hd">
           <h3 class="m-ttl">{{ title }}</h3>
-          <button type="button" class="bic" aria-label="关闭" @click="emit('close')">×</button>
+          <button type="button" class="bic" :aria-label="t('common.close')" @click="emit('close')">×</button>
         </div>
         <div class="m-bd">
           <slot />

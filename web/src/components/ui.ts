@@ -1,4 +1,5 @@
 import type { ExecutionDeviceResultDTO } from '../../../shared/types';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { copyText } from '../state';
 import { computeDiffLines, esc, formatElapsed, stripAnsi } from '../utils';
@@ -85,7 +86,7 @@ export const hLnk = (href: string, label: string, cls = 'bsm bg', attrs = ''): s
   `<a class="btn ${cls}" href="${esc(href)}"${attrs ? ` ${attrs}` : ''}>${label}</a>`;
 export const hInp = (id: string, type = 'text', attrs = '', cls = 'input'): string =>
   `<input id="${esc(id)}" class="${cls}" type="${type}"${attrs ? ` ${attrs}` : ''}>`;
-export const hThTr = (label = '操作'): string => `<span class="tr" style="display:block">${esc(label)}</span>`;
+export const hThTr = (label?: string): string => `<span class="tr" style="display:block">${esc(label ?? t('common.actions'))}</span>`;
 export const hPre = (body: string, cls = 'term-pre host-pre'): string => `<pre class="${cls}">${body}</pre>`;
 export type TrCell = string | [string, string?, string?];
 export const hTr = (cells: TrCell[], labels?: string[], trAttrs = ''): string =>
@@ -97,14 +98,14 @@ export const hTr = (cells: TrCell[], labels?: string[], trAttrs = ''): string =>
     })
     .join('')}</tr>`;
 
-export function copyBtnHtml(raw: string, cls = 'b2x bg', title = '复制'): string {
-  return btn(icons.copy(), `data-copy-text="${esc(raw)}" title="${esc(title)}"`, cls);
+export function copyBtnHtml(raw: string, cls = 'b2x bg', title?: string): string {
+  return btn(icons.copy(), `data-copy-text="${esc(raw)}" title="${esc(title ?? t('common.copy'))}"`, cls);
 }
 
-export function ipCopyHtml(ip: string, cls = '', tipPrefix = '点击或双击复制'): string {
+export function ipCopyHtml(ip: string, cls = '', tipPrefix?: string): string {
   const clean = (ip ?? '').trim();
   if (!clean || clean === '—') return '<span class="mut">—</span>';
-  return `<button type="button" class="ip-t ip-cp mono${cls ? ` ${cls}` : ''}" data-copy-ip="${esc(clean)}" title="${esc(`${tipPrefix} ${clean}`)}">${esc(clean)}</button>`;
+  return `<button type="button" class="ip-t ip-cp mono${cls ? ` ${cls}` : ''}" data-copy-ip="${esc(clean)}" title="${esc(`${tipPrefix ?? t('common.clickToCopy')} ${clean}`)}">${esc(clean)}</button>`;
 }
 
 function bindCopyClicks(
@@ -144,7 +145,7 @@ export function initIpCopyHandler(): void {
   bindCopyClicks((target) => {
     const el = target.closest<HTMLElement>('[data-copy-ip]');
     const text = el?.dataset.copyIp?.trim() ?? '';
-    return el && text ? { el, text, msg: `已复制：${text}`, kind: 'ip-copy' } : null;
+    return el && text ? { el, text, msg: t('common.copiedItem', { text }), kind: 'ip-copy' } : null;
   });
 }
 
@@ -164,12 +165,12 @@ export function initCodeCopyHandler(): void {
     return {
       el: box,
       text,
-      msg: '已复制命令',
+      msg: t('common.copiedCmd'),
       kind: 'code-copy',
       mark(el) {
         const copyBtn = el.querySelector<HTMLElement>('.code-copy');
         const prevHtml = copyBtn?.innerHTML;
-        if (copyBtn) copyBtn.textContent = '✓ 已复制';
+        if (copyBtn) copyBtn.textContent = t('common.copiedBadge');
         setTimeout(() => {
           if (copyBtn?.isConnected && prevHtml !== undefined) copyBtn.innerHTML = prevHtml;
         }, 900);
@@ -178,8 +179,8 @@ export function initCodeCopyHandler(): void {
   });
 }
 
-export function dlBtnHtml(url: string | null, cls = 'b2x bg', title = '下载日志'): string {
-  return url ? `<a class="btn ${cls}" href="${esc(url)}" download title="${esc(title)}">${icons.download()}</a>` : '';
+export function dlBtnHtml(url: string | null, cls = 'b2x bg', title?: string): string {
+  return url ? `<a class="btn ${cls}" href="${esc(url)}" download title="${esc(title ?? t('common.downloadLog'))}">${icons.download()}</a>` : '';
 }
 
 export function bindChange(root: ParentNode, entries: Array<[string, (v: string) => void]>): void {
@@ -276,18 +277,18 @@ export function bindSearchInput(
   if (el && el.value !== getValue()) el.value = getValue();
 }
 
-export function preOutputHtml(raw: string, emptyMsg = '(无输出)', cls = 'term-pre host-pre'): string {
+export function preOutputHtml(raw: string, emptyMsg?: string, cls = 'term-pre host-pre'): string {
   const clean = stripAnsi(raw);
-  return hPre(clean ? esc(clean) : `<span class="mut">${emptyMsg}</span>`, cls);
+  return hPre(clean ? esc(clean) : `<span class="mut">${emptyMsg ?? t('common.noOutput')}</span>`, cls);
 }
 
 export function codeBoxHtml(code: string, copyAttrs: string, codeAttrs = ''): string {
-  return `<div class="code-box">${btn(`${icons.copy()} 复制`, copyAttrs, 'bxs code-copy')}<pre class="code-pre" title="点击或双击复制"><code${codeAttrs ? ` ${codeAttrs}` : ''}>${esc(code)}</code></pre></div>`;
+  return `<div class="code-box">${btn(`${icons.copy()} ${esc(t('common.copy'))}`, copyAttrs, 'bxs code-copy')}<pre class="code-pre" title="${esc(t('common.clickToCopy'))}"><code${codeAttrs ? ` ${codeAttrs}` : ''}>${esc(code)}</code></pre></div>`;
 }
 
-export function diffPreHtml(baseline: string, target: string, sameMsg = '(与基准输出一致)'): string {
+export function diffPreHtml(baseline: string, target: string, sameMsg?: string): string {
   const diff = computeDiffLines(baseline, target);
-  if (diff.identical) return hMut(sameMsg, 'txs p-2');
+  if (diff.identical) return hMut(sameMsg ?? t('common.sameAsBase'), 'txs p-2');
   return hPre(
     diff.lines
       .map((ln) => `<span class="diff-${ln.kind}">${ln.kind === 'add' ? '+ ' : ln.kind === 'del' ? '- ' : '  '}${esc(ln.text)}</span>`)
@@ -310,20 +311,20 @@ export function hostCardHtml(
   const cleanOut = stripAnsi(r.output ?? '');
   const body =
     opts?.customBodyHtml ??
-    preOutputHtml(r.output ?? '', isTerminalExecStatus(r.status) ? '(无输出)' : '等待探针返回…');
+    preOutputHtml(r.output ?? '', isTerminalExecStatus(r.status) ? t('common.noOutput') : t('common.waitAgent'));
 
   return `<div class="hc"><div class="hc-hd"${
     opts?.collapsible ? ` data-toggle-host="${esc(r.device_id)}"` : ''
   }>${hRw(
     `${opts?.collapsible ? `<span class="chev${opts.collapsed ? ' rot' : ''}">${icons.chevronDown()}</span>` : ''}<strong>${esc(label)}</strong>${opts?.extraHtml ?? ''}${statusBadge(r.status)}${exitCodeBadge(r.exit_code, r.status)}`,
   )}${hRow(
-    `${hMs(esc(formatElapsed(r.started_at, r.completed_at)), 't2xs mono num')}${copyBtnHtml(cleanOut, 'b2x bg', '复制输出')}${dlBtnHtml(dl)}`,
+    `${hMs(esc(formatElapsed(r.started_at, r.completed_at)), 't2xs mono num')}${copyBtnHtml(cleanOut, 'b2x bg', t('common.copyOutput'))}${dlBtnHtml(dl)}`,
   )}</div>${opts?.collapsed ? '' : body}</div>`;
 }
 
 export function bindCopyButtons(container: ParentNode): void {
   onAll(container, '[data-copy-text]', (el, ev) => {
     ev.stopPropagation();
-    void copyText(el.dataset.copyText ?? '', '已复制输出');
+    void copyText(el.dataset.copyText ?? '', t('common.outputCopied'));
   });
 }

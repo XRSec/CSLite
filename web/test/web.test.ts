@@ -844,8 +844,8 @@ describe('build artifacts', () => {
     expect(html).not.toMatch(/https?:\/\/[^"'\s>]+(?:fonts\.googleapis|cdn\.|unpkg|jsdelivr)/i);
 
     const gzipBytes = zlib.gzipSync(Buffer.from(combined, 'utf8')).byteLength;
-    expect(gzipBytes).toBeLessThan(135 * 1024);
-    expect(sizeBytes).toBeLessThan(400 * 1024);
+    expect(gzipBytes).toBeLessThan(185 * 1024);
+    expect(sizeBytes).toBeLessThan(580 * 1024);
 
     expect(mod.UI_HTML).toBe(html);
     expect(mod.UI_JS).toBe(js);

@@ -9,6 +9,7 @@ import { useCachedQuery } from '../composables/useCachedQuery';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { currentUserId, isAdmin, runGuardedMutation } from '../composables/useSession';
 import { activeTimeZone, ensureSystemInfo, refreshSystemInfo, systemInfo, updateSystemSettingsPatch } from '../composables/useSystemInfo';
+import { applyLocale, detectBrowserLocale, localeDisplayName, localeState, t, type LocaleMode } from '../i18n';
 import { icons } from '../icons';
 import { loadViewCache } from '../lib/fleet-cache';
 import { clearCachedDeployKey, loadCachedDeployKey, saveCachedDeployKey, setTimezonePref, state, toast } from '../state';
@@ -30,14 +31,13 @@ interface RuntimeSettingItem {
   extraText?: string;
 }
 
-const KEYS_HELP_TIP = '全局密钥：用于 MCP、API 与设备注册\n绑定密钥：仅用于对应单台设备的探针通信';
-const STORAGE_PROVIDERS: Array<{ id: ReleaseStorageProvider; label: string }> = [
-  { id: 'r2', label: 'Cloudflare R2' },
-  { id: 'tencent_cos', label: '腾讯云 COS' },
-  { id: 'aliyun_oss', label: '阿里云 OSS' },
-  { id: 's3', label: '通用 AWS S3' },
-  { id: 'github', label: '仅 GitHub' },
-];
+const storageProviders = computed<Array<{ id: ReleaseStorageProvider; label: string }>>(() => [
+  { id: 'r2', label: t('storage.providerR2') },
+  { id: 'tencent_cos', label: t('storage.providerTencentCos') },
+  { id: 'aliyun_oss', label: t('storage.providerAliyunOss') },
+  { id: 's3', label: t('storage.providerS3') },
+  { id: 'github', label: t('storage.providerGithub') },
+]);
 
 const pwOld = ref('');
 const pwNew = ref('');
@@ -152,11 +152,11 @@ const settingsQuery = useCachedQuery<SettingsCachePayload>({
       const firstErr = [kRes, sRes, hRes, uRes, rsRes].find(
         (r): r is PromiseRejectedResult => r.status === 'rejected',
       )?.reason;
-      throw firstErr ?? new Error('加载设置失败');
+      throw firstErr ?? new Error(t('settings.loadFailed'));
     }
 
     if (adminFlag && rsRes.status === 'rejected' && keepAlive.isActive.value && !rs.r2Bound) {
-      toast(rsRes.reason instanceof ApiError ? rsRes.reason.message : '加载发布存储配置失败', 'err');
+      toast(rsRes.reason instanceof ApiError ? rsRes.reason.message : t('storage.loadFailed'), 'err');
     }
 
     return {
@@ -167,7 +167,7 @@ const settingsQuery = useCachedQuery<SettingsCachePayload>({
   },
   onError: (err) => {
     if (!settingsQuery.data.value && keepAlive.isActive.value) {
-      toast(err instanceof ApiError ? err.message : '加载设置失败', 'err');
+      toast(err instanceof ApiError ? err.message : t('settings.loadFailed'), 'err');
     }
   },
 });
@@ -180,8 +180,8 @@ const fmtDate = (iso: string | null | undefined): string => formatDate(iso, disp
 
 const dispOpts = computed<Array<[string, string]>>(() => {
   const opts: Array<[string, string]> = [
-    ['server', `跟随系统 (${systemInfo.value?.timezone || 'UTC'})`],
-    ['browser', '浏览器本地'],
+    ['server', t('settings.followSystemTz', { tz: systemInfo.value?.timezone || 'UTC' })],
+    ['browser', t('settings.browserLocal')],
     ...TIMEZONE_PRESETS.map(([z, l]): [string, string] => [z, l]),
   ];
   if (state.timezonePref !== 'server' && state.timezonePref !== 'browser' && !opts.some(([z]) => z === state.timezonePref)) {
@@ -191,43 +191,59 @@ const dispOpts = computed<Array<[string, string]>>(() => {
 });
 
 const boolEnv = (v: boolean | null | undefined): string | null =>
-  v != null ? (v ? 'true (已开启)' : 'false (已关闭)') : null;
+  v != null ? (v ? t('settings.envBoolOn') : t('settings.envBoolOff')) : null;
 
 const runtimeSettingItems = computed<RuntimeSettingItem[]>(() => {
   const info = systemInfo.value;
   if (!info) return [];
   const retDays = info.log_retention_days ?? 30;
   return [
-    { label: '探针自动注册', displayText: info.allow_registration ? '已开启' : '已关闭', source: info.allow_registration_source, envName: 'CSLITE_ALLOW_REGISTRATION', envValue: boolEnv(info.env_allow_registration), defaultText: '已开启', editKey: 'allow_registration' },
-    { label: '探针自动升级', displayText: info.auto_upgrade !== false ? '已开启' : '已关闭', source: info.auto_upgrade_source, envName: 'CSLITE_AUTO_UPGRADE', envValue: boolEnv(info.env_auto_upgrade), defaultText: '已开启', editKey: 'auto_upgrade' },
-    { label: 'GitHub Token', displayText: info.github_token_configured ? '已配置' : '未配置', source: info.github_token_source, envName: 'CSLITE_GITHUB_TOKEN / GITHUB_TOKEN', envValue: info.env_github_token_configured ? '已配置' : null, defaultText: '未配置', editKey: 'github_token' },
-    { label: '心跳间隔', displayText: `${info.heartbeat_interval}s`, displayClass: 'mono num', source: info.heartbeat_interval_source, envName: 'CSLITE_HEARTBEAT_INTERVAL', envValue: info.env_heartbeat_interval != null ? `${info.env_heartbeat_interval}s` : null, defaultText: '60s', editKey: 'heartbeat_interval' },
-    { label: '轮询间隔', displayText: `${info.poll_interval}s`, displayClass: 'mono num', source: info.poll_interval_source, envName: 'CSLITE_POLL_INTERVAL', envValue: info.env_poll_interval != null ? `${info.env_poll_interval}s` : null, defaultText: '10s', editKey: 'poll_interval' },
-    { label: '系统时区', displayText: info.timezone, displayClass: 'mono', source: info.timezone_source, envName: 'CSLITE_TIMEZONE / TZ', envValue: info.env_timezone ?? null, defaultText: 'UTC', editKey: 'timezone' },
+    { label: t('settings.rtAutoRegister'), displayText: info.allow_registration ? t('settings.enabled') : t('settings.disabled'), source: info.allow_registration_source, envName: 'CSLITE_ALLOW_REGISTRATION', envValue: boolEnv(info.env_allow_registration), defaultText: t('settings.enabled'), editKey: 'allow_registration' },
+    { label: t('settings.rtAutoUpgrade'), displayText: info.auto_upgrade !== false ? t('settings.enabled') : t('settings.disabled'), source: info.auto_upgrade_source, envName: 'CSLITE_AUTO_UPGRADE', envValue: boolEnv(info.env_auto_upgrade), defaultText: t('settings.enabled'), editKey: 'auto_upgrade' },
+    { label: t('settings.rtGithubToken'), displayText: info.github_token_configured ? t('settings.configured') : t('settings.notConfigured'), source: info.github_token_source, envName: 'CSLITE_GITHUB_TOKEN / GITHUB_TOKEN', envValue: info.env_github_token_configured ? t('settings.configured') : null, defaultText: t('settings.notConfigured'), editKey: 'github_token' },
+    { label: t('settings.rtHeartbeat'), displayText: `${info.heartbeat_interval}s`, displayClass: 'mono num', source: info.heartbeat_interval_source, envName: 'CSLITE_HEARTBEAT_INTERVAL', envValue: info.env_heartbeat_interval != null ? `${info.env_heartbeat_interval}s` : null, defaultText: '60s', editKey: 'heartbeat_interval' },
+    { label: t('settings.rtPoll'), displayText: `${info.poll_interval}s`, displayClass: 'mono num', source: info.poll_interval_source, envName: 'CSLITE_POLL_INTERVAL', envValue: info.env_poll_interval != null ? `${info.env_poll_interval}s` : null, defaultText: '10s', editKey: 'poll_interval' },
+    { label: t('settings.rtTimezone'), displayText: info.timezone, displayClass: 'mono', source: info.timezone_source, envName: 'CSLITE_TIMEZONE / TZ', envValue: info.env_timezone ?? null, defaultText: 'UTC', editKey: 'timezone' },
     {
-      label: '日志保留',
-      displayText: retDays > 0 ? `${retDays} 天` : '不自动清理',
+      label: t('settings.rtLogRetention'),
+      displayText: retDays > 0 ? t('settings.daysCount', { n: retDays }) : t('settings.noAutoCleanup'),
       displayClass: 'mono num',
       source: info.log_retention_source,
       envName: 'CSLITE_LOG_RETENTION_DAYS',
-      envValue: info.env_log_retention_days != null ? (info.env_log_retention_days > 0 ? `${info.env_log_retention_days} 天` : '0 (不自动清理)') : null,
-      defaultText: '30 天',
+      envValue: info.env_log_retention_days != null ? (info.env_log_retention_days > 0 ? t('settings.daysCount', { n: info.env_log_retention_days }) : t('settings.zeroNoAutoCleanup')) : null,
+      defaultText: t('settings.daysCount', { n: 30 }),
       editKey: 'log_retention_days',
-      extraText: info.last_cleanup_at ? ` · 上次 ${formatRelativeZh(info.last_cleanup_at)}` : '',
+      extraText: info.last_cleanup_at ? t('settings.lastCleanup', { time: formatRelativeZh(info.last_cleanup_at) }) : '',
     },
   ];
 });
 
 function sourceTip(item: RuntimeSettingItem): string {
   if (item.source === 'setting') {
-    return item.envValue !== null ? `已覆盖 ${item.envName}=${item.envValue}` : `已覆盖默认 (${item.defaultText})，未设 ${item.envName}`;
+    return item.envValue !== null
+      ? t('settings.sourceOverrideEnv', { env: item.envName, val: item.envValue })
+      : t('settings.sourceOverrideDefault', { def: item.defaultText, env: item.envName });
   }
-  return `环境变量 ${item.envName}=${item.envValue ?? ''}`;
+  return t('settings.sourceEnvTip', { env: item.envName, val: item.envValue ?? '' });
+}
+
+const localeOpts = computed<Array<[string, string]>>(() => {
+  const autoName = localeDisplayName(detectBrowserLocale());
+  return [
+    ['auto', t('settings.followBrowser', { lang: autoName })],
+    ['zh-CN', localeDisplayName('zh-CN')],
+    ['en-US', localeDisplayName('en-US')],
+  ];
+});
+
+function handleLocaleChange(nextVal: string): void {
+  applyLocale(nextVal as LocaleMode);
+  toast(t('settings.localeUpdated'), 'ok');
 }
 
 function handleTimezoneChange(nextVal: string): void {
   setTimezonePref(nextVal);
-  toast('显示时区已更新', 'ok');
+  toast(t('settings.tzUpdated'), 'ok');
 }
 
 function handleOpenSysEdit(key: SysEditKey): void {
@@ -244,10 +260,10 @@ async function handleRunCleanup(): Promise<void> {
     await runGuardedMutation(() => api.runSystemCleanup(), {
       isAlive: () => keepAlive.isActive.value,
       invalidatePrefixes: ['settings'],
-      errorTitle: '日志清理失败',
+      errorTitle: t('settings.cleanupFailed'),
       onSuccess: (res) => {
         const totalDel = Object.values(res.deleted ?? {}).reduce((a, n) => a + (Number(n) || 0), 0);
-        toast(`日志清理完成，共移除 ${totalDel} 条记录`, 'ok');
+        toast(t('settings.cleanupSuccess', { count: totalDel }), 'ok');
         cleanupConfirmOpen.value = false;
       },
     });
@@ -259,7 +275,7 @@ async function handleRunCleanup(): Promise<void> {
 async function handleChangePassword(): Promise<void> {
   if (pwSubmitting.value) return;
   if (pwNew.value !== pwConfirm.value) {
-    toast('两次输入的新密码不一致', 'warn');
+    toast(t('settings.pwMismatch'), 'warn');
     return;
   }
   pwSubmitting.value = true;
@@ -269,9 +285,9 @@ async function handleChangePassword(): Promise<void> {
       {
         isAlive: () => keepAlive.isActive.value,
         invalidatePrefixes: ['settings'],
-        errorTitle: '修改密码失败',
+        errorTitle: t('settings.pwChangeFailed'),
         onSuccess: () => {
-          toast('密码已更新', 'ok');
+          toast(t('settings.pwUpdated'), 'ok');
           pwOld.value = '';
           pwNew.value = '';
           pwConfirm.value = '';
@@ -289,15 +305,15 @@ async function handleSaveReleaseStorage(): Promise<void> {
   const keyHourly = Number.parseInt(rs.keyHourly, 10);
   const globalDaily = Number.parseInt(rs.globalDaily, 10);
   if (!Number.isInteger(maxVersions) || maxVersions < 0 || maxVersions > 100) {
-    toast('保留版本数须为 0–100 的整数', 'err');
+    toast(t('storage.errMaxVersions'), 'err');
     return;
   }
   if (!Number.isInteger(keyHourly) || keyHourly < 0 || keyHourly > 10000) {
-    toast('单 Key 每小时上限须为 0–10000 的整数', 'err');
+    toast(t('storage.errKeyHourly'), 'err');
     return;
   }
   if (!Number.isInteger(globalDaily) || globalDaily < 0 || globalDaily > 100000) {
-    toast('全局每日上限须为 0–100000 的整数', 'err');
+    toast(t('storage.errGlobalDaily'), 'err');
     return;
   }
   savingStorage.value = true;
@@ -324,10 +340,10 @@ async function handleSaveReleaseStorage(): Promise<void> {
         }),
       {
         isAlive: () => keepAlive.isActive.value,
-        errorTitle: '保存分发存储配置失败',
+        errorTitle: t('storage.saveFailed'),
         onSuccess: (updated) => {
           if (updated?.release_storage) applyStorageDto(updated.release_storage);
-          toast('分发存储配置已保存', 'ok');
+          toast(t('storage.saved'), 'ok');
         },
       },
     );
@@ -345,7 +361,7 @@ async function handleCreateKey(): Promise<void> {
     await runGuardedMutation(() => api.createApiKey({ name }), {
       isAlive: () => keepAlive.isActive.value,
       invalidatePrefixes: ['settings'],
-      errorTitle: '生成 API Key 失败',
+      errorTitle: t('settings.createKeyFailed'),
       onSuccess: (res) => {
         state.mintedKeys[res.id] = res.api_key;
         saveCachedDeployKey(res.id, res.api_key, uid);
@@ -371,7 +387,7 @@ async function confirmRevokeKey(): Promise<void> {
       onSuccess: () => {
         delete state.mintedKeys[target.id];
         if (loadCachedDeployKey(uid)?.id === target.id) clearCachedDeployKey();
-        toast('已吊销 API Key', 'ok');
+        toast(t('settings.keyRevoked'), 'ok');
         revokeTarget.value = null;
       },
     });
@@ -391,7 +407,7 @@ async function handleCreateUser(payload: { username: string; email: string; pass
         invalidatePrefixes: ['settings'],
         onSuccess: () => {
           newUserModalOpen.value = false;
-          toast(`已创建用户 "${payload.username}"`, 'ok');
+          toast(t('settings.userCreated', { name: payload.username }), 'ok');
         },
       },
     );
@@ -409,7 +425,7 @@ async function confirmDeleteUser(): Promise<void> {
       isAlive: () => keepAlive.isActive.value,
       invalidatePrefixes: ['settings'],
       onSuccess: () => {
-        toast(`已删除用户 "${target.username}"`, 'ok');
+        toast(t('settings.userDeleted', { name: target.username }), 'ok');
         deleteUserTarget.value = null;
       },
     });
@@ -423,8 +439,8 @@ async function confirmDeleteUser(): Promise<void> {
   <div class="settings-view">
     <div class="page-head">
       <div>
-        <h2 class="page-title">系统设置</h2>
-        <div class="mut txs mt-1">密码、API Keys、成员与系统状态</div>
+        <h2 class="page-title">{{ t('settings.title') }}</h2>
+        <div class="mut txs mt-1">{{ t('settings.subtitle') }}</div>
       </div>
     </div>
 
@@ -432,57 +448,57 @@ async function confirmDeleteUser(): Promise<void> {
       <!-- Profile & Password Security -->
       <section class="card">
         <div class="card-head">
-          <h3>个人资料与密码安全</h3>
-          <span class="tag">{{ isAdmin ? '管理员' : '成员' }}</span>
+          <h3>{{ t('settings.profileCardTitle') }}</h3>
+          <span class="tag">{{ isAdmin ? t('settings.roleAdmin') : t('settings.roleMember') }}</span>
         </div>
         <div class="info-grid">
           <div>
-            <span class="mut t2xs">用户名</span>
+            <span class="mut t2xs">{{ t('settings.username') }}</span>
             <div class="mt-1"><strong>{{ state.user?.username ?? '—' }}</strong></div>
           </div>
           <div>
-            <span class="mut t2xs">邮箱</span>
+            <span class="mut t2xs">{{ t('settings.email') }}</span>
             <div class="mt-1">{{ state.user?.email || '—' }}</div>
           </div>
         </div>
         <form id="pw-form" class="ssm mt-2" @submit.prevent="handleChangePassword">
           <div class="field">
-            <label for="pw-old">当前密码</label>
+            <label for="pw-old">{{ t('settings.currentPassword') }}</label>
             <input id="pw-old" v-model="pwOld" class="input ism" type="password" autocomplete="current-password" required>
           </div>
           <div class="field">
-            <label for="pw-new">新密码</label>
+            <label for="pw-new">{{ t('settings.newPassword') }}</label>
             <input id="pw-new" v-model="pwNew" class="input ism" type="password" autocomplete="new-password" required minlength="6">
           </div>
           <div class="field">
-            <label for="pw-confirm">确认新密码</label>
+            <label for="pw-confirm">{{ t('settings.confirmNewPassword') }}</label>
             <input id="pw-confirm" v-model="pwConfirm" class="input ism" type="password" autocomplete="new-password" required minlength="6">
           </div>
-          <button type="submit" class="btn bsm bp" :disabled="pwSubmitting">更新密码</button>
+          <button type="submit" class="btn bsm bp" :disabled="pwSubmitting">{{ t('settings.updatePassword') }}</button>
         </form>
       </section>
 
       <!-- Runtime & System Info -->
       <section class="card">
         <div class="card-head">
-          <h3>运行时与系统信息</h3>
-          <span class="bdg" :class="healthOk ? 'bd-ok' : 'bd-er'"><span class="dot" />{{ healthOk ? '健康' : '异常' }}</span>
+          <h3>{{ t('settings.runtimeCardTitle') }}</h3>
+          <span class="bdg" :class="healthOk ? 'bd-ok' : 'bd-er'"><span class="dot" />{{ healthOk ? t('settings.healthOk') : t('settings.healthErr') }}</span>
         </div>
         <div v-if="systemInfo" class="info-grid">
           <div>
-            <span class="mut t2xs">系统版本</span>
+            <span class="mut t2xs">{{ t('settings.sysVersion') }}</span>
             <div class="mt-1"><span class="mono">{{ systemInfo.version }}</span></div>
           </div>
           <div>
-            <span class="mut t2xs">目标探针版本</span>
+            <span class="mut t2xs">{{ t('settings.targetAgentVersion') }}</span>
             <div class="mt-1"><span class="mono">{{ systemInfo.agent_version || '—' }}</span></div>
           </div>
           <div>
-            <span class="mut t2xs">运行环境</span>
+            <span class="mut t2xs">{{ t('settings.runtimeEnv') }}</span>
             <div class="mt-1"><span class="tag">{{ systemInfo.runtime }}</span></div>
           </div>
           <div>
-            <span class="mut t2xs">数据库方言</span>
+            <span class="mut t2xs">{{ t('settings.dbDialect') }}</span>
             <div class="mt-1"><span class="tag">{{ systemInfo.db_dialect }}</span></div>
           </div>
           <div v-for="item in runtimeSettingItems" :key="item.editKey">
@@ -491,50 +507,54 @@ async function confirmDeleteUser(): Promise<void> {
               <div class="row gxs wrap">
                 <span :class="item.displayClass">{{ item.displayText }}</span>
                 <span v-if="item.source === 'setting'" class="tag tag-accent ovr-plus tip-trig" tabindex="0" :data-hover-tip="sourceTip(item)">+1</span>
-                <span v-else-if="item.source === 'env'" class="tag tip-trig" tabindex="0" :data-hover-tip="sourceTip(item)">环境变量</span>
-                <span v-else class="tag">默认</span>
-                <button v-if="isAdmin" type="button" class="sys-edit-btn" :data-sys-edit="item.editKey" title="编辑" aria-label="编辑" @click="handleOpenSysEdit(item.editKey)" v-html="icons.edit()" />
+                <span v-else-if="item.source === 'env'" class="tag tip-trig" tabindex="0" :data-hover-tip="sourceTip(item)">{{ t('settings.sourceEnv') }}</span>
+                <span v-else class="tag">{{ t('settings.sourceDefault') }}</span>
+                <button v-if="isAdmin" type="button" class="sys-edit-btn" :data-sys-edit="item.editKey" :title="t('settings.edit')" :aria-label="t('settings.edit')" @click="handleOpenSysEdit(item.editKey)" v-html="icons.edit()" />
                 <span v-if="item.extraText" class="mut t2xs">{{ item.extraText }}</span>
               </div>
             </div>
           </div>
           <div>
-            <span class="mut t2xs">服务端时间</span>
+            <span class="mut t2xs">{{ t('settings.serverTime') }}</span>
             <div class="mt-1">
               <div class="row gxs wrap">
                 <span class="mono txs num">{{ fmtDate(systemInfo.server_time) }}</span>
-                <span class="tag">{{ dispTz || '本地时区' }}</span>
+                <span class="tag">{{ dispTz || t('settings.localTimezone') }}</span>
               </div>
             </div>
           </div>
         </div>
-        <div v-else class="mut txs">系统运行信息暂不可用。</div>
+        <div v-else class="mut txs">{{ t('settings.runtimeUnavailable') }}</div>
       </section>
     </div>
 
-    <!-- Display Timezone & Log Cleanup -->
+    <!-- Display Preferences & Log Cleanup -->
     <section id="tz-sys-card" class="card mt-3">
       <div class="card-head">
-        <h3>显示时区与日志清理</h3>
-        <span class="tag">{{ dispTz || '浏览器本地' }}</span>
+        <h3>{{ t('settings.prefsCardTitle') }}</h3>
+        <span class="tag">{{ localeDisplayName(localeState.resolved) }} · {{ dispTz || t('settings.browserLocal') }}</span>
       </div>
       <div class="ssm">
         <div class="field">
-          <label for="tz-disp-sel">本机显示时区 (仅当前浏览器)</label>
+          <label for="lang-disp-sel">{{ t('settings.interfaceLanguage') }}</label>
+          <CustomSelect id="lang-disp-sel" :model-value="localeState.mode" :options="localeOpts" size="sm" @change="handleLocaleChange" />
+        </div>
+        <div class="field">
+          <label for="tz-disp-sel">{{ t('settings.displayTimezone') }}</label>
           <CustomSelect id="tz-disp-sel" :model-value="state.timezonePref" :options="dispOpts" size="sm" @change="handleTimezoneChange" />
         </div>
         <template v-if="isAdmin">
           <div class="rb gxs wrap mt-1">
-            <span class="mut t2xs">优先级：数据库 (+1) &gt; 环境变量 &gt; 默认，点击「编辑」修改</span>
+            <span class="mut t2xs">{{ t('settings.priorityHint') }}</span>
             <button id="btn-run-cleanup" type="button" class="btn bsm bg" @click="cleanupConfirmOpen = !cleanupConfirmOpen">
-              <span v-html="icons.trash()" /> 立即清理过期日志
+              <span v-html="icons.trash()" /> {{ t('settings.runCleanup') }}
             </button>
           </div>
           <div v-if="cleanupConfirmOpen" id="cleanup-confirm-box" class="card-inset rb gxs wrap">
-            <span class="txs">确定清理过期执行日志、设备事件、审计与会话？（不可恢复）</span>
+            <span class="txs">{{ t('settings.cleanupConfirmMsg') }}</span>
             <div class="row gxs">
-              <button id="btn-cleanup-cancel" type="button" class="btn bxs bg" @click="cleanupConfirmOpen = false">取消</button>
-              <button id="btn-cleanup-confirm" type="button" class="btn bxs be" :disabled="cleaningUp" @click="handleRunCleanup">确认清理</button>
+              <button id="btn-cleanup-cancel" type="button" class="btn bxs bg" @click="cleanupConfirmOpen = false">{{ t('settings.cancel') }}</button>
+              <button id="btn-cleanup-confirm" type="button" class="btn bxs be" :disabled="cleaningUp" @click="handleRunCleanup">{{ t('settings.confirmCleanup') }}</button>
             </div>
           </div>
         </template>
@@ -544,49 +564,49 @@ async function confirmDeleteUser(): Promise<void> {
     <!-- Release Storage (R2 / Tencent COS / Aliyun OSS / S3) -->
     <section v-if="isAdmin" id="release-storage-card" class="card mt-3">
       <div class="card-head">
-        <h3>分发存储配置 (OSS / R2)</h3>
-        <span class="tag">{{ STORAGE_PROVIDERS.find((p) => p.id === rs.provider)?.label || rs.provider }}</span>
+        <h3>{{ t('storage.cardTitle') }}</h3>
+        <span class="tag">{{ storageProviders.find((p) => p.id === rs.provider)?.label || rs.provider }}</span>
       </div>
       <div class="ssm">
         <div class="row gxs wrap">
-          <button v-for="p in STORAGE_PROVIDERS" :key="p.id" type="button" class="btn bsm" :class="rs.provider === p.id ? 'bp' : 'bg'" @click="rs.provider = p.id">
+          <button v-for="p in storageProviders" :key="p.id" type="button" class="btn bsm" :class="rs.provider === p.id ? 'bp' : 'bg'" @click="rs.provider = p.id">
             {{ p.label }}
           </button>
         </div>
 
         <p v-if="rs.provider === 'r2'" class="mut t2xs">
-          使用 Cloudflare Worker 绑定的 <code>RELEASES_BUCKET</code>（当前状态：{{ rs.r2Bound ? '已绑定' : '未绑定，回源时将直接从 GitHub 透传' }}）。
+          {{ t('storage.r2DescPrefix') }}<code>RELEASES_BUCKET</code>{{ t('storage.r2DescSuffix', { status: rs.r2Bound ? t('storage.r2Bound') : t('storage.r2Unbound') }) }}
         </p>
         <p v-else-if="rs.provider === 'github'" class="mut t2xs">
-          不缓存到对象存储，客户端请求 <code>/api/agent/download</code> 时由服务端校验 API Key 后直接从 GitHub 回源透传。
+          {{ t('storage.githubDescPrefix') }}<code>/api/agent/download</code>{{ t('storage.githubDescSuffix') }}
         </p>
 
         <template v-if="rs.provider === 'tencent_cos' || rs.provider === 'aliyun_oss' || rs.provider === 's3'">
           <div class="row gxs wrap">
             <div class="field" style="flex:1;min-width:160px">
-              <label for="rs-bucket">Bucket 名称</label>
+              <label for="rs-bucket">{{ t('storage.bucketName') }}</label>
               <input id="rs-bucket" v-model="rs.bucket" class="input ism" type="text" placeholder="cslite-releases">
             </div>
             <div class="field" style="flex:1;min-width:140px">
-              <label for="rs-region">Region</label>
+              <label for="rs-region">{{ t('storage.region') }}</label>
               <input id="rs-region" v-model="rs.region" class="input ism" type="text" :placeholder="rs.provider === 'tencent_cos' ? 'ap-guangzhou' : rs.provider === 'aliyun_oss' ? 'cn-hangzhou' : 'us-east-1'">
             </div>
             <div class="field" style="width:140px">
-              <label for="rs-scheme">直连协议</label>
-              <CustomSelect id="rs-scheme" :model-value="rs.scheme" :options="[['auto', '跟随请求 (推荐)'], ['http', 'HTTP'], ['https', 'HTTPS']]" size="sm" @change="rs.scheme = $event === 'http' || $event === 'https' ? $event : 'auto'" />
+              <label for="rs-scheme">{{ t('storage.directScheme') }}</label>
+              <CustomSelect id="rs-scheme" :model-value="rs.scheme" :options="[['auto', t('storage.schemeAuto')], ['http', 'HTTP'], ['https', 'HTTPS']]" size="sm" @change="rs.scheme = $event === 'http' || $event === 'https' ? $event : 'auto'" />
             </div>
           </div>
           <div class="row gxs wrap">
             <div class="field" style="flex:1;min-width:200px">
-              <label for="rs-endpoint">Endpoint (可选，S3/缤纷云/MinIO 必填)</label>
-              <input id="rs-endpoint" v-model="rs.endpoint" class="input ism" type="text" :placeholder="rs.provider === 's3' ? 's3.bitiful.net' : '留空按 Region 自动拼接'">
+              <label for="rs-endpoint">{{ t('storage.endpointLabel') }}</label>
+              <input id="rs-endpoint" v-model="rs.endpoint" class="input ism" type="text" :placeholder="rs.provider === 's3' ? 's3.bitiful.net' : t('storage.endpointAutoPlaceholder')">
             </div>
             <div class="field" style="flex:1;min-width:180px">
-              <label for="rs-custom-host">自定义域名 (可选)</label>
+              <label for="rs-custom-host">{{ t('storage.customHostLabel') }}</label>
               <input id="rs-custom-host" v-model="rs.customHost" class="input ism" type="text" placeholder="dl.example.com">
             </div>
             <div class="field" style="width:140px">
-              <label for="rs-prefix">路径前缀</label>
+              <label for="rs-prefix">{{ t('storage.prefixLabel') }}</label>
               <input id="rs-prefix" v-model="rs.prefix" class="input ism" type="text" placeholder="releases">
             </div>
           </div>
@@ -597,36 +617,36 @@ async function confirmDeleteUser(): Promise<void> {
             </div>
             <div class="field" style="flex:1;min-width:180px">
               <label for="rs-sk">{{ rs.provider === 'tencent_cos' ? 'SecretKey' : 'AccessKey Secret' }}</label>
-              <input id="rs-sk" v-model="rs.secretKey" class="input ism" type="password" autocomplete="new-password" :placeholder="rs.secretConfigured ? '已配置（留空保留原密钥）' : '请输入密钥'">
+              <input id="rs-sk" v-model="rs.secretKey" class="input ism" type="password" autocomplete="new-password" :placeholder="rs.secretConfigured ? t('storage.secretConfiguredPlaceholder') : t('storage.secretPlaceholder')">
             </div>
           </div>
           <label v-if="rs.provider === 's3'" class="row gxs txs">
             <input v-model="rs.pathStyle" type="checkbox">
-            使用 Path-Style 路径（MinIO / 部分 S3 兼容网关需勾选）
+            {{ t('storage.pathStyleLabel') }}
           </label>
           <label class="row gxs txs">
             <input v-model="rs.directRedirect" type="checkbox">
-            使用 302 预签名直连跳转（省后端/SCF 流量，链接 60 秒有效）
+            {{ t('storage.directRedirectLabel') }}
           </label>
         </template>
 
         <div class="row gxs wrap">
           <div class="field" style="flex:1;min-width:140px">
-            <label for="rs-max-ver">保留版本数 (0=不限)</label>
+            <label for="rs-max-ver">{{ t('storage.maxVersionsLabel') }}</label>
             <input id="rs-max-ver" v-model="rs.maxVersions" class="input ism" type="number" min="0" max="100">
           </div>
           <div class="field" style="flex:1;min-width:160px">
-            <label for="rs-key-hourly">单 Key 每小时上限 (0=不限)</label>
+            <label for="rs-key-hourly">{{ t('storage.keyHourlyLabel') }}</label>
             <input id="rs-key-hourly" v-model="rs.keyHourly" class="input ism" type="number" min="0" max="10000">
           </div>
           <div class="field" style="flex:1;min-width:160px">
-            <label for="rs-global-daily">全局每日上限 (0=不限)</label>
+            <label for="rs-global-daily">{{ t('storage.globalDailyLabel') }}</label>
             <input id="rs-global-daily" v-model="rs.globalDaily" class="input ism" type="number" min="0" max="100000">
           </div>
         </div>
         <div class="row gxs">
           <button id="btn-save-release-storage" type="button" class="btn bsm bp" :disabled="savingStorage" @click="handleSaveReleaseStorage">
-            {{ savingStorage ? '保存中...' : '保存存储配置' }}
+            {{ savingStorage ? t('storage.saving') : t('storage.saveBtn') }}
           </button>
         </div>
       </div>
@@ -636,75 +656,75 @@ async function confirmDeleteUser(): Promise<void> {
     <section class="card mt-3">
       <div class="card-head">
         <h3>
-          探针 API Keys
-          <button type="button" class="info-help-btn tip-trig" :data-hover-tip="KEYS_HELP_TIP" aria-label="API Key 说明" v-html="icons.alertCircle()" />
+          {{ t('settings.apiKeysTitle') }}
+          <button type="button" class="info-help-btn tip-trig" :data-hover-tip="t('settings.keysHelpTip')" :aria-label="t('settings.apiKeysHelpAria')" v-html="icons.alertCircle()" />
         </h3>
         <form id="key-form" class="row gxs" @submit.prevent="handleCreateKey">
-          <input id="key-name" v-model="newKeyName" class="input ism" type="text" placeholder="密钥名称 (可选)">
-          <button type="submit" class="btn bsm bp" :disabled="creatingKey"><span v-html="icons.plus()" /> 生成 API Key</button>
+          <input id="key-name" v-model="newKeyName" class="input ism" type="text" :placeholder="t('settings.keyNamePlaceholder')">
+          <button type="submit" class="btn bsm bp" :disabled="creatingKey"><span v-html="icons.plus()" /> {{ t('settings.generateApiKey') }}</button>
         </form>
       </div>
       <div v-if="keys.length" class="table-wrap">
         <table class="tbl tbl-r">
           <thead>
             <tr>
-              <th>名称</th><th>作用域</th><th>密钥前缀</th><th>归属账号</th><th>创建时间</th><th>最近使用</th>
-              <th><span class="tr" style="display:block">操作</span></th>
+              <th>{{ t('settings.colName') }}</th><th>{{ t('settings.colScope') }}</th><th>{{ t('settings.colKeyPrefix') }}</th><th>{{ t('settings.colOwner') }}</th><th>{{ t('settings.colCreatedAt') }}</th><th>{{ t('settings.colLastUsed') }}</th>
+              <th><span class="tr" style="display:block">{{ t('settings.colActions') }}</span></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="k in keys" :key="k.id">
-              <td data-lbl="名称"><strong>{{ k.name }}</strong></td>
-              <td data-lbl="作用域">
-                <a v-if="k.device_id" :href="`#/devices/${encodeURIComponent(k.device_id)}`" class="tag">绑定 · {{ k.device_name || k.device_id }}</a>
-                <span v-else class="tag tag-clay">全局密钥</span>
+              <td :data-lbl="t('settings.colName')"><strong>{{ k.name }}</strong></td>
+              <td :data-lbl="t('settings.colScope')">
+                <a v-if="k.device_id" :href="`#/devices/${encodeURIComponent(k.device_id)}`" class="tag">{{ t('settings.scopeBound', { device: k.device_name || k.device_id }) }}</a>
+                <span v-else class="tag tag-clay">{{ t('settings.scopeGlobal') }}</span>
               </td>
-              <td class="mono txs" data-lbl="密钥前缀">{{ k.key_prefix || k.id.slice(0, 12) }}…</td>
-              <td class="txs" data-lbl="归属账号"><span class="tag">{{ k.owner_username || (k.user_id ? `uid:${k.user_id}` : '—') }}</span></td>
-              <td class="txs mut num" data-lbl="创建时间">{{ fmtDate(k.created_at) }}</td>
-              <td class="txs mut" data-lbl="最近使用">{{ k.last_used ? formatRelativeZh(k.last_used) : '从未使用' }}</td>
+              <td class="mono txs" :data-lbl="t('settings.colKeyPrefix')">{{ k.key_prefix || k.id.slice(0, 12) }}…</td>
+              <td class="txs" :data-lbl="t('settings.colOwner')"><span class="tag">{{ k.owner_username || (k.user_id ? `uid:${k.user_id}` : '—') }}</span></td>
+              <td class="txs mut num" :data-lbl="t('settings.colCreatedAt')">{{ fmtDate(k.created_at) }}</td>
+              <td class="txs mut" :data-lbl="t('settings.colLastUsed')">{{ k.last_used ? formatRelativeZh(k.last_used) : t('settings.neverUsed') }}</td>
               <td class="tr">
-                <button type="button" class="btn bxs bg ter" @click="revokeTarget = k"><span v-html="icons.trash()" /> 吊销</button>
+                <button type="button" class="btn bxs bg ter" @click="revokeTarget = k"><span v-html="icons.trash()" /> {{ t('settings.revoke') }}</button>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div v-else class="emp-i mut">暂无 API Key，可在右上角点击生成。</div>
+      <div v-else class="emp-i mut">{{ t('settings.emptyKeys') }}</div>
     </section>
 
     <!-- User Management (Admin) -->
     <section v-if="isAdmin" class="card mt-3">
       <div class="card-head">
-        <h3>用户管理 (管理员)</h3>
+        <h3>{{ t('settings.usersCardTitle') }}</h3>
         <button id="btn-new-user" type="button" class="btn bsm bp" @click="newUserModalOpen = true">
-          <span v-html="icons.plus()" /> 新增用户
+          <span v-html="icons.plus()" /> {{ t('settings.addUser') }}
         </button>
       </div>
       <div v-if="users.length" class="table-wrap">
         <table class="tbl tbl-r">
           <thead>
             <tr>
-              <th>ID</th><th>用户名</th><th>邮箱</th><th>角色</th><th>创建时间</th>
-              <th><span class="tr" style="display:block">操作</span></th>
+              <th>ID</th><th>{{ t('settings.username') }}</th><th>{{ t('settings.email') }}</th><th>{{ t('settings.colRole') }}</th><th>{{ t('settings.colCreatedAt') }}</th>
+              <th><span class="tr" style="display:block">{{ t('settings.colActions') }}</span></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="u in users" :key="u.id">
               <td class="mono txs num" data-lbl="ID">{{ u.id }}</td>
-              <td data-lbl="用户名"><strong>{{ u.username }}</strong></td>
-              <td class="txs mut" data-lbl="邮箱">{{ u.email || '—' }}</td>
-              <td data-lbl="角色"><span class="tag">{{ u.role === UserRole.ADMIN ? '管理员' : '普通成员' }}</span></td>
-              <td class="txs mut num" data-lbl="创建时间">{{ fmtDate(u.created_at) }}</td>
+              <td :data-lbl="t('settings.username')"><strong>{{ u.username }}</strong></td>
+              <td class="txs mut" :data-lbl="t('settings.email')">{{ u.email || '—' }}</td>
+              <td :data-lbl="t('settings.colRole')"><span class="tag">{{ u.role === UserRole.ADMIN ? t('settings.roleAdmin') : t('settings.roleRegular') }}</span></td>
+              <td class="txs mut num" :data-lbl="t('settings.colCreatedAt')">{{ fmtDate(u.created_at) }}</td>
               <td class="tr">
-                <span v-if="u.id === state.user?.id" class="mut txs">(当前账号)</span>
-                <button v-else type="button" class="btn bxs bg ter" aria-label="删除用户" @click="deleteUserTarget = u" v-html="icons.trash()" />
+                <span v-if="u.id === state.user?.id" class="mut txs">{{ t('settings.currentAccount') }}</span>
+                <button v-else type="button" class="btn bxs bg ter" :aria-label="t('settings.deleteUserAria')" @click="deleteUserTarget = u" v-html="icons.trash()" />
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div v-else class="emp-i mut">暂无用户数据。</div>
+      <div v-else class="emp-i mut">{{ t('settings.emptyUsers') }}</div>
     </section>
 
     <SettingsModals

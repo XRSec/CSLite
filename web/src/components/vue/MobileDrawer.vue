@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { UserRole } from '../../../../shared/types';
+import { localeState, t, toggleLocale } from '../../i18n';
 import { icons } from '../../icons';
 import { navigate, routeState } from '../../router';
 import { closeHostTab, state, themeLabel, toggleTheme } from '../../state';
@@ -13,7 +13,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'logout'): void }>();
 
 const allLinks = computed<Array<[string, string, () => string]>>(() => [
-  ['/', '主机管理', icons.devices],
+  ['/', t('nav.hosts'), icons.devices],
   ...props.navItems,
 ]);
 const activeDeviceId = computed(() =>
@@ -57,7 +57,6 @@ function closeTab(id: string) {
     <div v-if="state.user" class="mob-user">
       <div class="user-av">{{ state.user.username.slice(0, 2).toUpperCase() }}</div>
       <span class="user-name truncate">{{ state.user.username }}</span>
-      <span class="role-chip">{{ state.user.role === UserRole.ADMIN ? '管理员' : '成员' }}</span>
     </div>
     <nav class="mob-nav">
       <a
@@ -73,35 +72,45 @@ function closeTab(id: string) {
       </a>
     </nav>
     <div class="mob-tabs-wrap">
-      <div class="mut t2xs mb-1">已打开主机</div>
+      <div class="mut t2xs mb-1">{{ t('nav.openHosts') }}</div>
       <div class="mob-host-tabs">
         <template v-if="state.hostTabs.length">
           <div
-            v-for="t in state.hostTabs"
-            :key="t.id"
+            v-for="tItem in state.hostTabs"
+            :key="tItem.id"
             class="htab"
-            :class="{ active: activeDeviceId === t.id }"
-            @click="openHost(t.id)"
+            :class="{ active: activeDeviceId === tItem.id }"
+            @click="openHost(tItem.id)"
           >
-            <OsBadge :platform="t.platform" size="sm" />
+            <OsBadge :platform="tItem.platform" size="sm" />
             <span
               class="dot"
-              :class="t.status === 'online' ? 'dot-ok dot-pulse' : t.status === 'busy' ? 'dot-warn' : 'dot-err'"
+              :class="tItem.status === 'online' ? 'dot-ok dot-pulse' : tItem.status === 'busy' ? 'dot-warn' : 'dot-err'"
             />
-            <span class="htab-name truncate">{{ t.name }}</span>
-            <button type="button" class="htab-x" :aria-label="`关闭 ${t.name}`" @click.stop="closeTab(t.id)">×</button>
+            <span class="htab-name truncate">{{ tItem.name }}</span>
+            <button type="button" class="htab-x" :aria-label="t('nav.closeTab', { name: tItem.name })" @click.stop="closeTab(tItem.id)">×</button>
           </div>
         </template>
-        <span v-else class="mut t2xs">暂无已打开的主机</span>
+        <span v-else class="mut t2xs">{{ t('nav.noOpenHosts') }}</span>
       </div>
     </div>
     <div class="mob-foot">
+      <button
+        type="button"
+        class="btn bsm bg"
+        :title="t('nav.switchToOtherLang')"
+        :aria-label="t('nav.switchLang')"
+        @click="toggleLocale()"
+      >
+        <span v-html="icons.globe()" />
+        <span>{{ localeState.resolved === 'en-US' ? '中文' : 'EN' }}</span>
+      </button>
       <button type="button" class="btn bsm bg flex-1" @click="toggleTheme()">
         <span v-html="themeIconSvg" />
         <span>{{ themeLabel(state.theme) }}</span>
       </button>
       <button type="button" class="btn bsm be" @click="emit('logout')">
-        <span v-html="icons.logout()" /> 退出
+        <span v-html="icons.logout()" /> {{ t('nav.signOut') }}
       </button>
     </div>
   </aside>

@@ -1,20 +1,22 @@
 import type { HealthBucketStatus, HealthHistoryBucketDTO } from '../../../shared/types';
+import { t } from '../i18n';
 import { icons } from '../icons';
+import type { MessageKey } from '../locales';
 import { clampPercent, esc, platformMeta } from '../utils';
 
-const STATUS_LABELS: Record<string, string> = {
-  online: '在线',
-  offline: '当前已离线',
-  busy: '执行中',
-  completed: '已完成',
-  ok: '正常',
-  running: '运行中',
-  queued: '排队中',
-  pending: '等待中',
-  failed: '失败',
-  timeout: '超时',
-  paused: '已暂停',
-  cancelled: '已取消',
+const STATUS_KEYS: Record<string, MessageKey> = {
+  online: 'status.online',
+  offline: 'status.offline',
+  busy: 'status.busy',
+  completed: 'status.completed',
+  ok: 'status.ok',
+  running: 'status.running',
+  queued: 'status.queued',
+  pending: 'status.pending',
+  failed: 'status.failed',
+  timeout: 'status.timeout',
+  paused: 'status.paused',
+  cancelled: 'status.cancelled',
 };
 
 export function statusBadge(status: string, extraText?: string): string {
@@ -30,7 +32,8 @@ export function statusBadge(status: string, extraText?: string): string {
   } else if (s === 'offline' || s === 'failed' || s === 'timeout') {
     cls = 'bd-er';
   }
-  const lbl = STATUS_LABELS[s] ?? s;
+  const key = STATUS_KEYS[s];
+  const lbl = key ? t(key) : s;
   const suffix = extraText ? ` · ${esc(extraText)}` : '';
   return `<span class="bdg ${cls}"><span class="dot ${pulse ? 'dot-pulse' : ''}"></span>${esc(lbl)}${suffix}</span>`;
 }
@@ -70,20 +73,20 @@ export function exitCodeBadge(code: number | undefined | null, status?: string):
   return `<span class="bdg ${cls}">exit ${esc(code)}</span>`;
 }
 
-/** Map command type and name prefix into a concise Chinese source label and tone class. */
+/** Map command type and name prefix into a concise localized source label and tone class. */
 export function commandSourceMeta(
   type?: string | null,
   name?: string | null,
 ): { label: string; cls: string } {
-  if (type === 'cron') return { label: 'Cron 周期', cls: 'tag-accent' };
-  if (type === 'once') return { label: '一次性预约', cls: 'tag-warn' };
+  if (type === 'cron') return { label: t('badge.cron'), cls: 'tag-accent' };
+  if (type === 'once') return { label: t('badge.once'), cls: 'tag-warn' };
   const n = (name ?? '').trim();
-  if (n.startsWith('quick:')) return { label: '在线终端', cls: 'tag-accent' };
-  if (n.startsWith('fleet:')) return { label: '批量执行', cls: 'tag-clay' };
-  if (n.startsWith('health-probe:')) return { label: '健康检测', cls: 'tag-ok' };
-  if (n.startsWith('agent-upgrade:')) return { label: '探针升级', cls: 'tag-accent' };
-  if (n.startsWith('diag-')) return { label: '系统诊断', cls: '' };
-  return { label: '即时指令', cls: '' };
+  if (n.startsWith('quick:')) return { label: t('badge.quick'), cls: 'tag-accent' };
+  if (n.startsWith('fleet:')) return { label: t('badge.fleet'), cls: 'tag-clay' };
+  if (n.startsWith('health-probe:')) return { label: t('badge.healthProbe'), cls: 'tag-ok' };
+  if (n.startsWith('agent-upgrade:')) return { label: t('badge.agentUpgrade'), cls: 'tag-accent' };
+  if (n.startsWith('diag-')) return { label: t('badge.diag'), cls: '' };
+  return { label: t('badge.immediate'), cls: '' };
 }
 
 /** Render a semantic source/type pill for scheduled tasks and command logs. */
@@ -94,11 +97,11 @@ export function commandSourceBadge(type?: string | null, name?: string | null): 
 
 export type PollSlotState = 'ok' | 'warn' | 'err' | 'empty';
 
-const SLOT_LABELS: Record<PollSlotState, string> = {
-  ok: '轮询正常',
-  warn: '轮询延迟',
-  err: '未收到轮询',
-  empty: '尚未记录',
+const SLOT_KEYS: Record<PollSlotState, MessageKey> = {
+  ok: 'health.slotOk',
+  warn: 'health.slotWarn',
+  err: 'health.slotErr',
+  empty: 'health.slotEmpty',
 };
 
 /** Render Uptime-style N-capsule polling status strip with relative window tooltips. */
@@ -116,22 +119,22 @@ export function uptimeDotsHtml(
       const ago = n - 1 - idx;
       const sec = ago * winSec;
       const customLbl = opts?.labels?.[idx];
-      const when = customLbl || (ago === 0 ? '最近轮询窗口' : sec >= 60 ? `约 ${Math.round(sec / 60)} 分钟前` : `约 ${sec} 秒前`);
+      const when = customLbl || (ago === 0 ? t('health.recentWindow') : sec >= 60 ? t('health.approxMinAgo', { n: Math.round(sec / 60) }) : t('health.approxSecAgo', { n: sec }));
       const hiddenCls = adaptive && idx < n - defCap ? ' hidden' : '';
-      return `<i class="up-dot up-${s}${hiddenCls}" title="${esc(`${when} · ${SLOT_LABELS[s]}`)}"></i>`;
+      return `<i class="up-dot up-${s}${hiddenCls}" title="${esc(`${when} · ${t(SLOT_KEYS[s])}`)}"></i>`;
     })
     .join('');
   const fitAttrs = adaptive
     ? ` data-fit-dot="${lg ? 10 : 8}" data-fit-gap="${lg ? 5 : 4}" data-fit-min="${lg ? 12 : 8}" data-fit-def="${defCap}"`
     : '';
-  return `<div class="up-strip${lg ? ' up-lg' : ''}"${fitAttrs} role="img" aria-label="${esc(opts?.label ?? '轮询健康状态')}">${dots}</div>`;
+  return `<div class="up-strip${lg ? ' up-lg' : ''}"${fitAttrs} role="img" aria-label="${esc(opts?.label ?? t('health.pollAria'))}">${dots}</div>`;
 }
 
-const BUCKET_LABELS: Record<HealthBucketStatus, string> = {
-  ok: '正常',
-  warn: '波动',
-  err: '离线',
-  empty: '无记录',
+const BUCKET_KEYS: Record<HealthBucketStatus, MessageKey> = {
+  ok: 'health.bucketOk',
+  warn: 'health.bucketWarn',
+  err: 'health.bucketErr',
+  empty: 'health.bucketEmpty',
 };
 
 /** Render full-width interactive health timeline from historical heartbeat buckets. */
@@ -150,15 +153,15 @@ export function healthTimelineHtml(
   const firstVisible = buckets[Math.max(0, n - defCap)]?.label ?? opts.leftAxis;
   const dots = buckets
     .map((b, idx) => {
-      const pctTxt = b.uptime_pct === null ? '无样本' : `可用率 ${b.uptime_pct.toFixed(1)}%`;
-      const fleetTxt = opts.fleet && b.total_devices > 0 ? ` · ${b.online_devices}/${b.total_devices} 在线` : '';
-      const hbTxt = b.expected > 0 ? ` · ${b.samples}/${b.expected} 心跳` : '';
-      const tip = `${b.label} · ${BUCKET_LABELS[b.status]} · ${pctTxt}${fleetTxt}${hbTxt}`;
+      const pctTxt = b.uptime_pct === null ? t('health.noSamples') : t('health.uptimePct', { pct: b.uptime_pct.toFixed(1) });
+      const fleetTxt = opts.fleet && b.total_devices > 0 ? ` · ${t('health.onlineRatio', { online: b.online_devices, total: b.total_devices })}` : '';
+      const hbTxt = b.expected > 0 ? ` · ${t('health.hbRatio', { samples: b.samples, expected: b.expected })}` : '';
+      const tip = `${b.label} · ${t(BUCKET_KEYS[b.status])} · ${pctTxt}${fleetTxt}${hbTxt}`;
       const hiddenCls = idx < n - defCap ? ' hidden' : '';
       return `<i class="up-dot up-${b.status}${hiddenCls}" tabindex="0" data-up-lbl="${esc(b.label)}" data-up-tip="${esc(tip)}" title="${esc(tip)}"></i>`;
     })
     .join('');
-  return `<div class="up-wrap"><div class="up-strip up-lg" data-fit-dot="10" data-fit-gap="5" data-fit-min="12" data-fit-def="${defCap}" role="img" aria-label="${esc(opts.label ?? '健康状态时间轴')}">${dots}</div><div class="chart-tip up-tip hidden"></div><div class="rb t2xs mut mt-1"><span data-up-left-axis>${esc(firstVisible)}</span><span>${esc(opts.centerAxis)}</span><span>${esc(opts.rightAxis)}</span></div></div>`;
+  return `<div class="up-wrap"><div class="up-strip up-lg" data-fit-dot="10" data-fit-gap="5" data-fit-min="12" data-fit-def="${defCap}" role="img" aria-label="${esc(opts.label ?? t('health.timelineAria'))}">${dots}</div><div class="chart-tip up-tip hidden"></div><div class="rb t2xs mut mt-1"><span data-up-left-axis>${esc(firstVisible)}</span><span>${esc(opts.centerAxis)}</span><span>${esc(opts.rightAxis)}</span></div></div>`;
 }
 
 const dotStripObservers = new WeakMap<HTMLElement, ResizeObserver>();

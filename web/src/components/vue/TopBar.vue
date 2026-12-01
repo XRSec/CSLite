@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { UserRole } from '../../../../shared/types';
+import { localeState, t, toggleLocale } from '../../i18n';
 import { icons } from '../../icons';
 import { navigate, routeState } from '../../router';
 import { closeHostTab, state, themeLabel, toggleTheme } from '../../state';
@@ -35,35 +35,35 @@ function handleCloseTab(id: string) {
 </script>
 
 <template>
-  <header id="topbar" class="topbar" aria-label="顶部导航">
+  <header id="topbar" class="topbar" :aria-label="t('nav.topbarAria')">
     <div class="tb-left">
-      <button type="button" class="bic tb-mob-btn" aria-label="菜单" @click="emit('toggleDrawer')" v-html="icons.menu()" />
+      <button type="button" class="bic tb-mob-btn" :aria-label="t('nav.menuAria')" @click="emit('toggleDrawer')" v-html="icons.menu()" />
       <a href="#/" class="brand-pill" :class="{ active: homeActive }">
         <span v-html="icons.brand()" />
-        <span>CSLite · 主机管理</span>
+        <span>{{ t('nav.brandHosts') }}</span>
       </a>
       <div class="host-tabs" role="tablist">
         <div
-          v-for="t in state.hostTabs"
-          :key="t.id"
+          v-for="tItem in state.hostTabs"
+          :key="tItem.id"
           class="htab"
-          :class="{ active: activeDeviceId === t.id }"
+          :class="{ active: activeDeviceId === tItem.id }"
           role="tab"
-          :aria-selected="activeDeviceId === t.id ? 'true' : 'false'"
-          :title="t.name"
-          @click="navigate(`/devices/${encodeURIComponent(t.id)}`)"
+          :aria-selected="activeDeviceId === tItem.id ? 'true' : 'false'"
+          :title="tItem.name"
+          @click="navigate(`/devices/${encodeURIComponent(tItem.id)}`)"
         >
-          <OsBadge :platform="t.platform" size="sm" />
+          <OsBadge :platform="tItem.platform" size="sm" />
           <span
             class="dot"
-            :class="t.status === 'online' ? 'dot-ok dot-pulse' : t.status === 'busy' ? 'dot-warn' : 'dot-err'"
+            :class="tItem.status === 'online' ? 'dot-ok dot-pulse' : tItem.status === 'busy' ? 'dot-warn' : 'dot-err'"
           />
-          <span class="htab-name truncate">{{ t.name }}</span>
+          <span class="htab-name truncate">{{ tItem.name }}</span>
           <button
             type="button"
             class="htab-x"
-            :aria-label="`关闭 ${t.name}`"
-            @click.stop="handleCloseTab(t.id)"
+            :aria-label="t('nav.closeTab', { name: tItem.name })"
+            @click.stop="handleCloseTab(tItem.id)"
           >
             ×
           </button>
@@ -84,16 +84,36 @@ function handleCloseTab(id: string) {
           <span>{{ lbl }}</span>
         </a>
       </nav>
-      <button type="button" class="theme-pill" title="切换主题" @click="toggleTheme()">
+      <button
+        id="topbar-lang-btn"
+        type="button"
+        class="theme-pill"
+        :title="t('nav.switchToOtherLang')"
+        :aria-label="t('nav.switchLang')"
+        @click="toggleLocale()"
+      >
+        <span v-html="icons.globe()" />
+        <span>{{ localeState.resolved === 'en-US' ? '中文' : 'EN' }}</span>
+      </button>
+      <button
+        id="topbar-theme-btn"
+        type="button"
+        class="theme-pill"
+        :title="t('nav.switchTheme')"
+        @click="toggleTheme()"
+      >
         <span v-html="themeIconSvg" />
         <span>{{ themeLabel(state.theme) }}</span>
       </button>
-      <div v-if="state.user" class="user-pill">
-        <div class="user-av">{{ state.user.username.slice(0, 2).toUpperCase() }}</div>
-        <span class="user-name truncate">{{ state.user.username }}</span>
-        <span class="role-chip">{{ state.user.role === UserRole.ADMIN ? '管理员' : '成员' }}</span>
+      <div
+        v-if="state.user"
+        class="user-av"
+        :title="state.user.username"
+        :aria-label="state.user.username"
+      >
+        {{ state.user.username.slice(0, 2).toUpperCase() }}
       </div>
-      <button type="button" class="bic ter" title="退出" @click="emit('logout')" v-html="icons.logout()" />
+      <button id="btn-logout" type="button" class="bic ter" :title="t('nav.signOut')" @click="emit('logout')" v-html="icons.logout()" />
     </div>
   </header>
 </template>

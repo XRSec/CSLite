@@ -1,4 +1,5 @@
 import { ApiError } from '../api';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { openModal, toast } from '../state';
 import { esc } from '../utils';
@@ -255,7 +256,7 @@ export function formModal(opts: {
     title: opts.title,
     wide: opts.wide,
     bodyHtml: `<form id="${opts.formId}" class="smd">${opts.fieldsHtml}</form>`,
-    footerHtml: `${btnHtml('取消', 'data-cancel', 'bg')}<button type="submit" form="${opts.formId}" class="btn bp" data-sub>${esc(opts.submitLabel)}</button>`,
+    footerHtml: `${btnHtml(esc(t('common.cancel')), 'data-cancel', 'bg')}<button type="submit" form="${opts.formId}" class="btn bp" data-sub>${esc(opts.submitLabel)}</button>`,
     onMount(panel, close) {
       onEl(panel, '[data-cancel]', close);
       const userCleanup = opts.onMount?.(panel, close);
@@ -266,7 +267,7 @@ export function formModal(opts: {
         try {
           await opts.onSubmit(panel, close);
         } catch (err) {
-          toast(err instanceof ApiError ? err.message : '操作失败', 'err');
+          toast(err instanceof ApiError ? err.message : t('common.opFailed'), 'err');
         } finally {
           if (sb) sb.disabled = false;
         }
@@ -287,7 +288,7 @@ export function confirmModal(opts: {
     title: opts.title,
     bodyHtml: opts.bodyHtml,
     footerHtml:
-      btnHtml('取消', 'data-cancel', 'bg') +
+      btnHtml(esc(t('common.cancel')), 'data-cancel', 'bg') +
       btnHtml(esc(opts.confirmLabel), 'data-confirm', opts.danger ? 'be' : 'bp'),
     onMount(panel, close) {
       onEl(panel, '[data-cancel]', close);
@@ -298,7 +299,7 @@ export function confirmModal(opts: {
           await opts.onConfirm();
           close();
         } catch (err) {
-          toast(err instanceof ApiError ? err.message : '操作失败', 'err');
+          toast(err instanceof ApiError ? err.message : t('common.opFailed'), 'err');
           b.disabled = false;
         }
       });

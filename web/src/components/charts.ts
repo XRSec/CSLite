@@ -1,10 +1,11 @@
+import { t } from '../i18n';
 import type { TelemetrySample } from '../state';
 import { esc, formatRate } from '../utils';
 
 export type NetChartMode = 'both' | 'tx' | 'rx';
 
 function fmtSlotTime(ts: number, seeded?: boolean): string {
-  if (seeded) return '历史占位';
+  if (seeded) return t('chart.seeded');
   const d = new Date(ts);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
@@ -58,7 +59,7 @@ export function networkBarChartHtml(samples: TelemetrySample[], mode: NetChartMo
       return `<g class="cbar-slot" data-tip="${esc(tip)}">${body}</g>`;
     })
     .join('');
-  return chartShell('网络吞吐', bars);
+  return chartShell(t('chart.network'), bars);
 }
 
 export function bindChartTooltips(root: ParentNode): void {

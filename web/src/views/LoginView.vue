@@ -5,6 +5,7 @@ import { api, ApiError } from '../api';
 import CodeBox from '../components/vue/CodeBox.vue';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { loginWithPassword } from '../composables/useSession';
+import { localeState, t, toggleLocale } from '../i18n';
 import { icons } from '../icons';
 import { navigate } from '../router';
 import { state, themeLabel, toast, toggleTheme } from '../state';
@@ -81,11 +82,11 @@ async function submitAccount() {
   try {
     const user = await loginWithPassword(username.value, password.value);
     if (seq !== authReqSeq || !keepAlive.isActive.value) return;
-    toast(`欢迎回来，${user.username}`, 'ok');
+    toast(t('login.welcome', { name: user.username }), 'ok');
     navigate('/');
   } catch (err) {
     if (seq !== authReqSeq || !keepAlive.isActive.value) return;
-    errorMsg.value = err instanceof ApiError ? err.message : '登录失败';
+    errorMsg.value = err instanceof ApiError ? err.message : t('login.failed');
   } finally {
     if (seq === authReqSeq) {
       loading.value = false;
@@ -103,10 +104,10 @@ async function submitCode() {
     const res = await api.redeemAuthCode(raw);
     if (seq !== authReqSeq || !keepAlive.isActive.value) return;
     redeemed.value = res;
-    toast('授权码验证成功', 'ok');
+    toast(t('login.codeVerified'), 'ok');
   } catch (err) {
     if (seq !== authReqSeq || !keepAlive.isActive.value) return;
-    errorMsg.value = err instanceof ApiError ? err.message : '授权码校验失败';
+    errorMsg.value = err instanceof ApiError ? err.message : t('login.codeFailed');
   } finally {
     if (seq === authReqSeq) {
       loading.value = false;
@@ -123,13 +124,32 @@ async function submitCode() {
           <span class="brand-mark" v-html="icons.brand()" />
           <div>
             <h1 class="login-title">CSLite</h1>
-            <div class="mut txs">轻量多平台主机与边缘设备控制台</div>
+            <div class="mut txs">{{ t('login.subtitle') }}</div>
           </div>
         </div>
-        <button type="button" class="theme-pill" id="login-theme-btn" title="切换主题" @click="toggleTheme()">
-          <span style="display: inline-flex" v-html="themeIconSvg" />
-          <span class="t2xs">{{ themeLabel(state.theme) }}</span>
-        </button>
+        <div class="row gxs">
+          <button
+            id="login-lang-btn"
+            type="button"
+            class="theme-pill"
+            :title="t('nav.switchToOtherLang')"
+            :aria-label="t('nav.switchLang')"
+            @click="toggleLocale()"
+          >
+            <span style="display: inline-flex" v-html="icons.globe()" />
+            <span class="t2xs">{{ localeState.resolved === 'en-US' ? '中文' : 'EN' }}</span>
+          </button>
+          <button
+            type="button"
+            class="theme-pill"
+            id="login-theme-btn"
+            :title="t('nav.switchTheme')"
+            @click="toggleTheme()"
+          >
+            <span style="display: inline-flex" v-html="themeIconSvg" />
+            <span class="t2xs">{{ themeLabel(state.theme) }}</span>
+          </button>
+        </div>
       </div>
 
       <div class="tabs">
@@ -140,7 +160,7 @@ async function submitCode() {
           data-login-tab="account"
           @click="switchMode('account')"
         >
-          账号登录
+          {{ t('login.tabAccount') }}
         </button>
         <button
           type="button"
@@ -149,7 +169,7 @@ async function submitCode() {
           data-login-tab="code"
           @click="switchMode('code')"
         >
-          授权码
+          {{ t('login.tabCode') }}
         </button>
       </div>
 
@@ -158,7 +178,7 @@ async function submitCode() {
       <template v-if="mode === 'account'">
         <form id="login-form" class="smd" @submit.prevent="submitAccount">
           <div class="field">
-            <label for="login-user">用户名</label>
+            <label for="login-user">{{ t('login.username') }}</label>
             <input
               id="login-user"
               ref="userInputRef"
@@ -172,7 +192,7 @@ async function submitCode() {
             />
           </div>
           <div class="field">
-            <label for="login-pass">密码</label>
+            <label for="login-pass">{{ t('login.password') }}</label>
             <input
               id="login-pass"
               ref="passInputRef"
@@ -185,19 +205,19 @@ async function submitCode() {
             />
           </div>
           <button type="submit" class="btn bp bbl" id="login-submit" :disabled="loading">
-            {{ loading ? '登录中…' : '登录控制台' }}
+            {{ loading ? t('login.submitting') : t('login.submit') }}
           </button>
         </form>
         <div class="login-foot mut txs">
-          <span>默认账号: <code class="mono">admin</code> / <code class="mono">admin</code></span>
-          <button type="button" class="link-btn txs" id="fill-demo" @click="fillDemo">一键填充</button>
+          <span>{{ t('login.defaultAccount') }} <code class="mono">admin</code> / <code class="mono">admin</code></span>
+          <button type="button" class="link-btn txs" id="fill-demo" @click="fillDemo">{{ t('login.fillDemo') }}</button>
         </div>
       </template>
 
       <template v-else>
         <form id="code-form" class="smd" @submit.prevent="submitCode">
           <div class="field">
-            <label for="auth-code-input">6 位动态授权码</label>
+            <label for="auth-code-input">{{ t('login.authCodeLabel') }}</label>
             <input
               id="auth-code-input"
               ref="codeInputRef"
@@ -208,16 +228,16 @@ async function submitCode() {
               maxlength="10"
               autocomplete="one-time-code"
               required
-              placeholder="输入 6 位数字（如 482910）"
+              :placeholder="t('login.authCodePlaceholder')"
               autofocus
             />
           </div>
           <button type="submit" class="btn bp bbl" id="code-submit" :disabled="loading">
-            {{ loading ? '校验中…' : '兑换部署凭证' }}
+            {{ loading ? t('login.verifying') : t('login.redeem') }}
           </button>
         </form>
         <div class="t2xs mut">
-          默认关闭，每 60 秒轮换；终端也可运行 <code class="mono">curl {{ windowHost }}/i | sh</code>。
+          {{ t('login.codeHintPre') }} <code class="mono">curl {{ windowHost }}/i | sh</code>.
         </div>
         <div v-if="redeemed" class="card card-inset sxs mt-2" id="code-result">
           <div class="rb wrap gxs">
@@ -225,7 +245,7 @@ async function submitCode() {
               <strong>{{ redeemed.device_name }}</strong>
               <code class="mono t2xs"> {{ redeemed.device_id }}</code>
             </span>
-            <span class="tag tag-clay">剩余 {{ redeemed.remaining_uses }}/{{ redeemed.max_uses }} 次</span>
+            <span class="tag tag-clay">{{ t('login.usesLeft', { remaining: redeemed.remaining_uses, max: redeemed.max_uses }) }}</span>
           </div>
           <div class="t2xs mut">UNIX / macOS Recovery / OpenWrt</div>
           <CodeBox :code="redeemed.install_commands.unix || redeemed.install_command" />
@@ -233,8 +253,8 @@ async function submitCode() {
           <CodeBox :code="redeemed.install_commands.windows || ''" />
           <div class="t2xs mut">Android (Termux / Root)</div>
           <CodeBox :code="redeemed.install_commands.android || ''" />
-          <div class="t2xs mut">专属 API Key</div>
-          <CodeBox :code="redeemed.api_key" copy-label="API Key 已复制" title="复制 API Key" />
+          <div class="t2xs mut">{{ t('login.deviceApiKey') }}</div>
+          <CodeBox :code="redeemed.api_key" :copy-label="t('login.apiKeyCopied')" :title="t('login.copyApiKey')" />
         </div>
       </template>
     </div>

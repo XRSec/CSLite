@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import { t } from '../../i18n';
 import { icons } from '../../icons';
 import { copyText } from '../../state';
 
-const props = withDefaults(
-  defineProps<{
-    code: string;
-    copyLabel?: string;
-    title?: string;
-  }>(),
-  { copyLabel: '命令已复制', title: '复制命令' },
-);
+const props = defineProps<{
+  code: string;
+  copyLabel?: string;
+  title?: string;
+}>();
+
+const resolvedCopyLabel = computed(() => props.copyLabel ?? t('common.cmdCopied'));
+const resolvedTitle = computed(() => props.title ?? t('common.copyCmd'));
 
 const copied = ref(false);
 let lockUntil = 0;
@@ -23,7 +24,7 @@ function doCopy(fromPre = false) {
   const now = Date.now();
   if (now < lockUntil) return;
   lockUntil = now + 450;
-  void copyText(props.code, props.copyLabel, `code:${props.copyLabel}`);
+  void copyText(props.code, resolvedCopyLabel.value, `code:${resolvedCopyLabel.value}`);
   copied.value = true;
   setTimeout(() => {
     copied.value = false;
@@ -33,12 +34,12 @@ function doCopy(fromPre = false) {
 
 <template>
   <div class="code-box" data-vue-codebox @dblclick="doCopy(false)">
-    <pre class="code-pre" :title="title" @click="doCopy(true)"><code>{{ code }}</code></pre>
+    <pre class="code-pre" :title="resolvedTitle" @click="doCopy(true)"><code>{{ code }}</code></pre>
     <button
       type="button"
       class="btn b2x bg code-copy"
       :class="{ 'is-copied': copied }"
-      :title="title"
+      :title="resolvedTitle"
       @click="doCopy(false)"
       v-html="copied ? '✓' : icons.copy()"
     />

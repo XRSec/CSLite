@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { t } from '../../i18n';
+import type { MessageKey } from '../../locales';
 
-const STATUS_LABELS: Record<string, string> = {
-  online: '在线',
-  offline: '当前已离线',
-  busy: '执行中',
-  completed: '已完成',
-  ok: '正常',
-  running: '运行中',
-  queued: '排队中',
-  pending: '等待中',
-  failed: '失败',
-  timeout: '超时',
-  paused: '已暂停',
-  cancelled: '已取消',
+const STATUS_KEYS: Record<string, MessageKey> = {
+  online: 'status.online',
+  offline: 'status.offline',
+  busy: 'status.busy',
+  completed: 'status.completed',
+  ok: 'status.ok',
+  running: 'status.running',
+  queued: 'status.queued',
+  pending: 'status.pending',
+  failed: 'status.failed',
+  timeout: 'status.timeout',
+  paused: 'status.paused',
+  cancelled: 'status.cancelled',
 };
 
 const props = defineProps<{ status: string; extraText?: string }>();
@@ -31,7 +33,8 @@ const info = computed(() => {
   } else if (s === 'offline' || s === 'failed' || s === 'timeout') {
     cls = 'bd-er';
   }
-  const label = STATUS_LABELS[s] ?? s;
+  const key = STATUS_KEYS[s];
+  const label = key ? t(key) : s;
   return { cls, pulse, label };
 });
 </script>

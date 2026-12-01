@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { t } from '../../i18n';
 
 const props = withDefaults(
   defineProps<{
@@ -7,10 +8,11 @@ const props = withDefaults(
     extraClass?: string;
     tipPrefix?: string;
   }>(),
-  { ip: '', extraClass: '', tipPrefix: '点击或双击复制' },
+  { ip: '', extraClass: '' },
 );
 
 const clean = computed(() => (props.ip ?? '').trim());
+const prefix = computed(() => props.tipPrefix ?? t('common.clickToCopy'));
 </script>
 
 <template>
@@ -21,7 +23,7 @@ const clean = computed(() => (props.ip ?? '').trim());
     class="ip-t ip-cp mono"
     :class="extraClass"
     :data-copy-ip="clean"
-    :title="`${tipPrefix} ${clean}`"
+    :title="`${prefix} ${clean}`"
   >
     {{ clean }}
   </button>

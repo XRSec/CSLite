@@ -1,6 +1,6 @@
 # Reference Wrangler configuration for Cloudflare Workers + D1 deployment.
 # Copy to server/wrangler.toml (or replace placeholders) and fill in your D1 database_id and domain.
-# See docs/deploy-workers.md for Fork / Local CLI setup and split-routing CDN instructions.
+# See docs/deploy/cloudflare-workers.md for Fork / Local CLI setup and split-routing CDN instructions.
 
 name = "cslite"
 main = "src/entry-worker.ts"
@@ -14,6 +14,8 @@ compatibility_date = "2026-01-01"
 
 [vars]
 PUBLIC_BASE_URL = "https://cs.example.com"
+# Redirect browser/admin HTTP requests to HTTPS while keeping /api/agent/*, /i, /u, /t-XXXXXX on plain HTTP
+CSLITE_FORCE_WEB_HTTPS = "true"
 CSLITE_COOKIE_SECURE = "true"
 CSLITE_ALLOW_REGISTRATION = "false"
 CSLITE_HEARTBEAT_INTERVAL = "300"
@@ -29,3 +31,8 @@ binding = "DB"
 database_name = "cslite-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
+
+# Optional: Cloudflare R2 bucket for self-hosted agent release binaries (auto-synced from GitHub Releases)
+# [[r2_buckets]]
+# binding = "RELEASES_BUCKET"
+# bucket_name = "cslite-releases"

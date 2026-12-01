@@ -1,4 +1,5 @@
 import type { DeviceMetrics } from '../../shared/types';
+import { t } from './i18n';
 
 const ESC_MAP: Record<string, string> = {
   '&': '&amp;',
@@ -207,23 +208,29 @@ export function formatDate(iso: string | null | undefined, timeZone?: string | n
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-function relTime(iso: string | null | undefined, nowMs: number, zh: boolean): string {
-  if (!iso) return zh ? '从未' : 'never';
+function relTime(iso: string | null | undefined, nowMs: number, useLocale: boolean): string {
+  if (!iso) return useLocale ? t('time.never') : 'never';
   const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return zh ? '从未' : 'never';
+  if (Number.isNaN(ms)) return useLocale ? t('time.never') : 'never';
   const d = Math.floor((nowMs - ms) / 1000);
   const a = Math.abs(d);
-  if (d >= 0 && d < 10) return zh ? '刚刚' : 'just now';
-  const u = a < 60 ? [a, 's', '秒'] : a < 3600 ? [Math.floor(a / 60), 'm', '分钟'] : a < 86400 ? [Math.floor(a / 3600), 'h', '小时'] : [Math.floor(a / 86400), 'd', '天'];
-  return d < 0 ? (zh ? `${u[0]}${u[2]}后` : `in ${u[0]}${u[1]}`) : (zh ? `${u[0]}${u[2]}前` : `${u[0]}${u[1]} ago`);
+  if (d >= 0 && d < 10) return useLocale ? t('time.justNow') : 'just now';
+  if (!useLocale) {
+    const [n, unit] = a < 60 ? [a, 's'] : a < 3600 ? [Math.floor(a / 60), 'm'] : a < 86400 ? [Math.floor(a / 3600), 'h'] : [Math.floor(a / 86400), 'd'];
+    return d < 0 ? `in ${n}${unit}` : `${n}${unit} ago`;
+  }
+  if (a < 60) return t(d < 0 ? 'time.inSec' : 'time.secAgo', { n: a });
+  if (a < 3600) return t(d < 0 ? 'time.inMin' : 'time.minAgo', { n: Math.floor(a / 60) });
+  if (a < 86400) return t(d < 0 ? 'time.inHour' : 'time.hourAgo', { n: Math.floor(a / 3600) });
+  return t(d < 0 ? 'time.inDay' : 'time.dayAgo', { n: Math.floor(a / 86400) });
 }
 
-/** Format a timestamp as relative time against nowMs. */
+/** Format a timestamp as relative time against nowMs (always English). */
 export function formatRelativeTime(iso: string | null | undefined, nowMs = Date.now()): string {
   return relTime(iso, nowMs, false);
 }
 
-/** Format a timestamp as concise Chinese relative time against nowMs. */
+/** Format a timestamp as concise locale-aware relative time against nowMs. */
 export function formatRelativeZh(iso: string | null | undefined, nowMs = Date.now()): string {
   return relTime(iso, nowMs, true);
 }

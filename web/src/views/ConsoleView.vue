@@ -11,6 +11,7 @@ import { useCommandPoller } from '../composables/useCommandPoller';
 import { fleetDevices, fleetGroups, hydrateFleetFromCache, refreshFleet } from '../composables/useFleet';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { isSessionCurrent, runGuardedMutation, sessionEpoch } from '../composables/useSession';
+import { t } from '../i18n';
 import { icons } from '../icons';
 import { routeState } from '../router';
 import { copyText, state, toast } from '../state';
@@ -18,15 +19,15 @@ import { computeDiffLines, deviceGroupIds, formatElapsed, platformMeta, stripAns
 
 defineOptions({ name: 'ConsoleView' });
 
-const QUICK_PICKS: Array<[string, string]> = [
-  ['online', '在线'],
+const quickPicks = computed<Array<[string, string]>>(() => [
+  ['online', t('console.quickOnline')],
   ['linux', 'Linux'],
   ['openwrt', 'OpenWrt'],
   ['macos', 'macOS'],
   ['windows', 'Windows'],
   ['android', 'Android'],
-  ['clear', '清空'],
-];
+  ['clear', t('console.quickClear')],
+]);
 
 const PRESETS = ['uname -a', 'ubus call system board', 'df -h', 'uptime', 'ip addr'];
 
@@ -153,10 +154,10 @@ const filteredResults = computed(() => {
 });
 
 const resultFilterTabs = computed<Array<['all' | 'active' | 'ok' | 'err', string]>>(() => [
-  ['all', `全部 (${totalCount.value})`],
-  ['active', `运行中 (${activeCount.value})`],
-  ['ok', `成功 (${doneOkCount.value})`],
-  ['err', `异常 (${doneErrCount.value})`],
+  ['all', t('console.filterAll', { count: totalCount.value })],
+  ['active', t('console.filterActive', { count: activeCount.value })],
+  ['ok', t('console.filterOk', { count: doneOkCount.value })],
+  ['err', t('console.filterErr', { count: doneErrCount.value })],
 ]);
 
 const baseRes = computed(
@@ -224,12 +225,15 @@ async function handleSubmit() {
   if (submitting.value) return;
   const targetIds = Array.from(targetType.value === 'devices' ? selectedDevices.value : selectedGroups.value);
   if (!targetIds.length) {
-    toast(`请至少选择一个${targetType.value === 'devices' ? '目标主机' : '目标分组'}`, 'warn');
+    toast(
+      targetType.value === 'devices' ? t('console.selectTargetDevice') : t('console.selectTargetGroup'),
+      'warn',
+    );
     return;
   }
   const content = cmdContent.value.trim();
   if (!content) {
-    toast('指令内容不能为空', 'warn');
+    toast(t('console.emptyCmd'), 'warn');
     return;
   }
 
@@ -254,7 +258,7 @@ async function handleSubmit() {
         }),
       {
         isAlive: () => !keepAlive.isStale(submitViewSeq),
-        errorTitle: '指令下发失败',
+        errorTitle: t('console.dispatchFailed'),
         onSuccess: (cmd) => {
           activeCmdId.value = cmd.id;
           activeCmdContent.value = content;
@@ -263,7 +267,7 @@ async function handleSubmit() {
           poller.start(cmd.id, (list) => {
             results.value = list;
           });
-          toast('指令已批量下发', 'ok');
+          toast(t('console.dispatched'), 'ok');
         },
       },
     );
@@ -298,7 +302,7 @@ function hasExitCode(r: ExecutionDeviceResultDTO): boolean {
 }
 
 function copyOutput(r: ExecutionDeviceResultDTO) {
-  void copyText(cleanOutput(r), '已复制输出');
+  void copyText(cleanOutput(r), t('console.copiedOutput'));
 }
 
 function toggleCollapse(deviceId: string, ev: MouseEvent) {
@@ -353,7 +357,7 @@ async function syncFleet() {
       await refreshFleet();
     } catch (err) {
       if (keepAlive.isStale(seq) || !isSessionCurrent(epoch, uid)) return;
-      toast(err instanceof ApiError ? err.message : '加载目标主机失败', 'err');
+      toast(err instanceof ApiError ? err.message : t('console.loadTargetsFailed'), 'err');
     }
   } else {
     void refreshFleet().catch(() => {});
@@ -365,14 +369,14 @@ async function syncFleet() {
   <div>
     <div class="page-head">
       <div>
-        <h2 class="page-title">批量执行</h2>
-        <div class="mut txs mt-1">多机并行命令与输出 Diff</div>
+        <h2 class="page-title">{{ t('console.title') }}</h2>
+        <div class="mut txs mt-1">{{ t('console.subtitle') }}</div>
       </div>
       <div class="row gsm wrap">
         <div id="con-online-badge">
           <span class="bdg num" :class="onlineCounts.online > 0 ? 'bd-ok' : 'bd-m'">
             <span class="dot" :class="{ 'dot-pulse': onlineCounts.online > 0 }" />
-            目标在线 {{ onlineCounts.online }} / {{ onlineCounts.total }}
+            {{ t('console.onlineBadge', { online: onlineCounts.online, total: onlineCounts.total }) }}
           </span>
         </div>
       </div>
@@ -388,7 +392,7 @@ async function syncFleet() {
               :class="{ active: targetType === 'devices' }"
               @click="targetType = 'devices'"
             >
-              按主机
+              {{ t('console.byDevice') }}
             </button>
             <button
               type="button"
@@ -396,17 +400,21 @@ async function syncFleet() {
               :class="{ active: targetType === 'groups' }"
               @click="targetType = 'groups'"
             >
-              按分组
+              {{ t('console.byGroup') }}
             </button>
           </div>
           <span id="con-sel-count" class="mut txs num">
-            已选 {{ selectedCount }} {{ targetType === 'devices' ? '台' : '组' }}
+            {{
+              targetType === 'devices'
+                ? t('console.selectedDevices', { count: selectedCount })
+                : t('console.selectedGroups', { count: selectedCount })
+            }}
           </span>
         </div>
 
         <div id="con-quick-picks" class="row gxs wrap mb-2" :class="{ hidden: targetType !== 'devices' }">
           <button
-            v-for="[k, lbl] in QUICK_PICKS"
+            v-for="[k, lbl] in quickPicks"
             :key="k"
             type="button"
             class="chip"
@@ -421,12 +429,12 @@ async function syncFleet() {
           v-model="targetSearch"
           class="input ism mb-2"
           type="search"
-          placeholder="筛选目标…"
+          :placeholder="t('console.filterTargetPlaceholder')"
         >
 
         <div id="con-target-list" class="target-list">
           <template v-if="targetType === 'devices'">
-            <div v-if="!filteredDevices.length" class="mut txs p-2">无匹配的主机</div>
+            <div v-if="!filteredDevices.length" class="mut txs p-2">{{ t('console.noMatchedDevices') }}</div>
             <label
               v-for="d in filteredDevices"
               :key="d.id"
@@ -451,7 +459,7 @@ async function syncFleet() {
             </label>
           </template>
           <template v-else>
-            <div v-if="!filteredGroups.length" class="mut txs p-2">无匹配的分组</div>
+            <div v-if="!filteredGroups.length" class="mut txs p-2">{{ t('console.noMatchedGroups') }}</div>
             <label
               v-for="g in filteredGroups"
               :key="g.id"
@@ -469,7 +477,7 @@ async function syncFleet() {
                   <strong class="truncate tsm">{{ g.name }}</strong>
                   <span class="tag num">{{ g.device_count }}</span>
                 </div>
-                <div class="mut t2xs mono truncate">{{ g.description || '暂无描述' }}</div>
+                <div class="mut t2xs mono truncate">{{ g.description || t('console.noDesc') }}</div>
               </div>
             </label>
           </template>
@@ -485,7 +493,7 @@ async function syncFleet() {
                 v-model="cmdName"
                 class="input ism flex-1"
                 type="text"
-                placeholder="任务名称 (可选)"
+                :placeholder="t('console.namePlaceholder')"
               >
               <CustomSelect
                 id="con-shell"
@@ -495,7 +503,7 @@ async function syncFleet() {
                 extra-class="w-130 mono"
               />
               <div class="row gxs">
-                <label class="txs mut" for="con-timeout">超时(s)</label>
+                <label class="txs mut" for="con-timeout">{{ t('console.timeoutLabel') }}</label>
                 <input
                   id="con-timeout"
                   v-model.number="timeoutSec"
@@ -508,7 +516,7 @@ async function syncFleet() {
             </div>
 
             <div class="preset-bar">
-              <span class="mut t2xs">预设:</span>
+              <span class="mut t2xs">{{ t('console.presets') }}</span>
               <button
                 v-for="c in PRESETS"
                 :key="c"
@@ -526,12 +534,12 @@ async function syncFleet() {
               v-model="cmdContent"
               class="input mono t-ta"
               rows="3"
-              placeholder="输入命令或脚本 (Ctrl/Cmd + Enter 执行)"
+              :placeholder="t('console.cmdPlaceholder')"
               @keydown="onTextareaKeydown"
             />
 
             <div class="rb wrap gsm">
-              <span class="mut txs">就绪</span>
+              <span class="mut txs">{{ t('console.ready') }}</span>
               <div class="row gsm">
                 <button
                   id="con-stop"
@@ -541,7 +549,7 @@ async function syncFleet() {
                   @click="poller.stop()"
                 >
                   <span class="row" v-html="icons.stop()" />
-                  <span>停止</span>
+                  <span>{{ t('console.stop') }}</span>
                 </button>
                 <button
                   id="con-run"
@@ -549,10 +557,10 @@ async function syncFleet() {
                   class="btn bsm bp"
                   :disabled="submitting"
                 >
-                  <template v-if="submitting">下发中…</template>
+                  <template v-if="submitting">{{ t('console.submitting') }}</template>
                   <template v-else>
                     <span class="row" v-html="icons.play()" />
-                    <span>下发执行</span>
+                    <span>{{ t('console.run') }}</span>
                   </template>
                 </button>
               </div>
@@ -562,17 +570,17 @@ async function syncFleet() {
 
         <section id="con-results-card" class="card">
           <div v-if="!activeCmdId" class="emp-i mut">
-            选择左侧主机或分组，输入命令下发即可实时查看输出。
+            {{ t('console.emptyHint') }}
           </div>
 
           <div v-else class="ssm">
             <div class="rb wrap gsm">
               <div>
                 <div class="row gxs wrap">
-                  <strong>执行结果</strong>
+                  <strong>{{ t('console.resultsTitle') }}</strong>
                   <span class="tag mono">{{ activeCmdId }}</span>
                   <span v-if="polling" class="bdg bd-wn">
-                    <span class="dot dot-pulse" />轮询中
+                    <span class="dot dot-pulse" />{{ t('console.polling') }}
                   </span>
                 </div>
                 <div class="mut txs mono mt-1 truncate max-w-460">$ {{ activeCmdContent }}</div>
@@ -584,7 +592,7 @@ async function syncFleet() {
                   :class="{ active: viewMode === 'cards' }"
                   @click="viewMode = 'cards'"
                 >
-                  主机卡片
+                  {{ t('console.viewCards') }}
                 </button>
                 <button
                   type="button"
@@ -592,7 +600,7 @@ async function syncFleet() {
                   :class="{ active: viewMode === 'diff' }"
                   @click="viewMode = 'diff'"
                 >
-                  输出 Diff
+                  {{ t('console.viewDiff') }}
                 </button>
               </div>
             </div>
@@ -629,17 +637,17 @@ async function syncFleet() {
                 <span class="mut txs num">{{ Math.round(progressPct) }}%</span>
                 <template v-if="viewMode === 'cards' && results.length">
                   <button id="con-expand-all" type="button" class="btn b2x bg" @click="expandAll">
-                    全部展开
+                    {{ t('console.expandAll') }}
                   </button>
                   <button id="con-collapse-all" type="button" class="btn b2x bg" @click="collapseAll">
-                    全部折叠
+                    {{ t('console.collapseAll') }}
                   </button>
                 </template>
               </div>
             </div>
 
             <div v-if="!filteredResults.length" class="emp-i mut">
-              {{ results.length === 0 ? '正在等待探针拉取执行…' : '当前筛选下无匹配结果。' }}
+              {{ results.length === 0 ? t('console.waitingAgent') : t('console.noFilteredResults') }}
             </div>
 
             <div v-else-if="viewMode === 'cards'" class="ssm">
@@ -672,7 +680,7 @@ async function syncFleet() {
                     <button
                       type="button"
                       class="btn b2x bg"
-                      title="复制输出"
+                      :title="t('console.copyOutput')"
                       @click.stop="copyOutput(r)"
                       v-html="icons.copy()"
                     />
@@ -681,26 +689,26 @@ async function syncFleet() {
                       class="btn b2x bg"
                       :href="logUrlFor(r)!"
                       download
-                      title="下载日志"
+                      :title="t('console.downloadLog')"
                       @click.stop
                       v-html="icons.download()"
                     />
                   </div>
                 </div>
 
-                <pre v-if="!collapsedCards.has(r.device_id)" class="term-pre host-pre"><template v-if="cleanOutput(r)">{{ cleanOutput(r) }}</template><span v-else class="mut">{{ isTerminalExecStatus(r.status) ? '(无输出)' : '等待探针返回…' }}</span></pre>
+                <pre v-if="!collapsedCards.has(r.device_id)" class="term-pre host-pre"><template v-if="cleanOutput(r)">{{ cleanOutput(r) }}</template><span v-else class="mut">{{ isTerminalExecStatus(r.status) ? t('console.noOutput') : t('console.waitingOutput') }}</span></pre>
               </div>
             </div>
 
             <div v-else class="ssm">
-              <div class="mut txs">对比基准: <strong>{{ baseName }}</strong></div>
+              <div class="mut txs">{{ t('console.diffBaseline') }} <strong>{{ baseName }}</strong></div>
               <div v-for="r in filteredResults" :key="r.device_id" class="hc">
                 <div class="hc-hd">
                   <div class="row gxs wrap">
                     <strong>{{ hostLabel(r) }}</strong>
-                    <span v-if="getDiffInfo(r).isBase" class="tag">基准</span>
-                    <span v-else-if="getDiffInfo(r).diff.identical" class="bdg bd-ok">一致</span>
-                    <span v-else class="bdg bd-wn">有差异</span>
+                    <span v-if="getDiffInfo(r).isBase" class="tag">{{ t('console.badgeBase') }}</span>
+                    <span v-else-if="getDiffInfo(r).diff.identical" class="bdg bd-ok">{{ t('console.badgeIdentical') }}</span>
+                    <span v-else class="bdg bd-wn">{{ t('console.badgeDiff') }}</span>
                     <StatusBadge :status="r.status" />
                     <span v-if="!hasExitCode(r)" class="bdg bd-m">exit --</span>
                     <span v-else class="bdg" :class="r.exit_code === 0 ? 'bd-ok' : 'bd-er'">
@@ -712,7 +720,7 @@ async function syncFleet() {
                     <button
                       type="button"
                       class="btn b2x bg"
-                      title="复制输出"
+                      :title="t('console.copyOutput')"
                       @click.stop="copyOutput(r)"
                       v-html="icons.copy()"
                     />
@@ -721,7 +729,7 @@ async function syncFleet() {
                       class="btn b2x bg"
                       :href="logUrlFor(r)!"
                       download
-                      title="下载日志"
+                      :title="t('console.downloadLog')"
                       @click.stop
                       v-html="icons.download()"
                     />
@@ -731,7 +739,7 @@ async function syncFleet() {
                 <pre
                   v-if="getDiffInfo(r).isBase || getDiffInfo(r).diff.identical"
                   class="term-pre host-pre"
-                ><template v-if="cleanOutput(r)">{{ cleanOutput(r) }}</template><span v-else class="mut">(无输出)</span></pre>
+                ><template v-if="cleanOutput(r)">{{ cleanOutput(r) }}</template><span v-else class="mut">{{ t('console.noOutput') }}</span></pre>
                 <pre
                   v-else
                   class="term-pre host-pre"
