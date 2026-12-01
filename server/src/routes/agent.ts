@@ -679,9 +679,10 @@ export function createAgentRoutes(): Hono<AppEnv> {
     }
 
     const rawVersion = c.req.query('version');
+    const effectiveConfig = rt.githubToken ? { ...config, githubToken: rt.githubToken } : config;
     try {
       const summary = await syncReleaseAssetsToStore({
-        config,
+        config: effectiveConfig,
         releaseStore,
         rawVersion,
         maxVersions: rt.releaseStorage.max_versions,
@@ -747,8 +748,9 @@ export function createAgentRoutes(): Hono<AppEnv> {
       }
 
       const activeStore = resolveActiveReleaseStore(rt.releaseStorage, c.get('releaseStore'));
+      const effectiveConfig = rt.githubToken ? { ...config, githubToken: rt.githubToken } : config;
       const result = await fetchOrFillReleaseAsset({
-        config,
+        config: effectiveConfig,
         releaseStore: activeStore,
         version,
         asset,
