@@ -73,30 +73,46 @@ EOF
 	fi
 }
 
+rm_native() {
+	for _p in "$@"; do
+		[ -n "$_p" ] || continue
+		if [ -x /bin/rm ]; then
+			/bin/rm -f -- "$_p"
+		elif [ -x /usr/bin/rm ]; then
+			/usr/bin/rm -f -- "$_p"
+		elif [ -x /usr/bin/unlink ]; then
+			/usr/bin/unlink "$_p" 2>/dev/null || true
+		elif [ -x /bin/unlink ]; then
+			/bin/unlink "$_p" 2>/dev/null || true
+		else
+			command rm -f -- "$_p"
+		fi
+	done
+}
+
 api_request() {
 	_method="$1"
 	_path="$2"
 	_body="${3:-}"
 	_tmp_body="$(mktemp "${TMPDIR:-/tmp}/cslite-resp.XXXXXX")"
-	_tmp_cfg="$(mktemp "${TMPDIR:-/tmp}/cslite-curl.XXXXXX")"
-	chmod 600 "$_tmp_cfg"
-	trap 'rm -f "$_tmp_body" "$_tmp_cfg"' EXIT INT TERM
+	trap 'rm_native "$_tmp_body"' EXIT INT TERM
 
-	# Pass X-API-Key via curl config stdin file so secrets never appear in `ps` args.
-	{
-		printf 'header = "X-API-Key: %s"\n' "$CSLITE_KEY_VAL"
-		printf 'header = "Accept: application/json"\n'
-		[ -n "$_body" ] && printf 'header = "Content-Type: application/json"\n'
-	} >"$_tmp_cfg"
-
+	# Pass X-API-Key via curl config stdin (-K -) so secrets never hit disk or `ps` args.
 	if [ -n "$_body" ]; then
-		_http_code="$(curl -sS -m 20 -K "$_tmp_cfg" -X "$_method" -d "$_body" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")"
+		_http_code="$({
+			printf 'header = "X-API-Key: %s"\n' "$CSLITE_KEY_VAL"
+			printf 'header = "Accept: application/json"\n'
+			printf 'header = "Content-Type: application/json"\n'
+		} | curl -sS -m 20 -K - -X "$_method" -d "$_body" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")"
 	else
-		_http_code="$(curl -sS -m 20 -K "$_tmp_cfg" -X "$_method" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")"
+		_http_code="$({
+			printf 'header = "X-API-Key: %s"\n' "$CSLITE_KEY_VAL"
+			printf 'header = "Accept: application/json"\n'
+		} | curl -sS -m 20 -K - -X "$_method" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")"
 	fi
 
 	_resp_text="$(cat "$_tmp_body")"
-	rm -f "$_tmp_body" "$_tmp_cfg"
+	rm_native "$_tmp_body"
 	trap - EXIT INT TERM
 
 	if [ "$_http_code" -lt 200 ] || [ "$_http_code" -ge 300 ]; then
