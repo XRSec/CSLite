@@ -62,18 +62,91 @@ export function networkBarChartHtml(samples: TelemetrySample[], mode: NetChartMo
   return chartShell(t('chart.network'), bars);
 }
 
+let activeChartTip: { wrap: HTMLElement; tipEl: HTMLElement; slot: Element | null } | null = null;
+let docDismissBound = false;
+
+function hideActiveChartTip(): void {
+  if (!activeChartTip) return;
+  activeChartTip.tipEl.classList.add('hidden');
+  activeChartTip = null;
+}
+
+function ensureDocDismiss(): void {
+  if (docDismissBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+  docDismissBound = true;
+  document.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (!activeChartTip) return;
+      const { wrap } = activeChartTip;
+      if (typeof wrap.isConnected === 'boolean' && !wrap.isConnected) {
+        activeChartTip = null;
+        return;
+      }
+      const target = ev.target;
+      if (
+        typeof Node !== 'undefined' &&
+        target instanceof Node &&
+        typeof wrap.contains === 'function' &&
+        wrap.contains(target)
+      ) {
+        return;
+      }
+      hideActiveChartTip();
+    },
+    { passive: true },
+  );
+}
+
 export function bindChartTooltips(root: ParentNode): void {
+  if (typeof root?.querySelectorAll !== 'function') return;
+  ensureDocDismiss();
   root.querySelectorAll<HTMLElement>('.chart-wrap').forEach((wrap) => {
     const tipEl = wrap.querySelector('.chart-tip') as HTMLElement | null;
-    if (!tipEl) return;
-    wrap.addEventListener('mousemove', (ev) => {
-      const text = (ev.target as Element | null)?.closest('.cbar-slot')?.getAttribute('data-tip');
-      if (!text) return tipEl.classList.add('hidden');
+    if (!tipEl || typeof wrap.addEventListener !== 'function') return;
+
+    const hide = () => {
+      tipEl.classList.add('hidden');
+      if (activeChartTip?.tipEl === tipEl) activeChartTip = null;
+    };
+
+    const showAt = (target: EventTarget | null, clientX: number, toggleIfSame = false) => {
+      const slot = (target as { closest?: (sel: string) => Element | null } | null)?.closest?.('.cbar-slot') ?? null;
+      const text = slot?.getAttribute?.('data-tip');
+      if (!text) return hide();
+      if (toggleIfSame && activeChartTip?.tipEl === tipEl && activeChartTip.slot === slot && !tipEl.classList.contains('hidden')) {
+        return hide();
+      }
+      if (typeof wrap.getBoundingClientRect !== 'function') return;
       const rect = wrap.getBoundingClientRect();
+      const width = rect.width || 200;
       tipEl.textContent = text;
-      tipEl.style.left = `${Math.max(54, Math.min(rect.width - 54, ev.clientX - rect.left))}px`;
+      tipEl.style.left = `${Math.max(54, Math.min(width - 54, clientX - rect.left))}px`;
       tipEl.classList.remove('hidden');
+      activeChartTip = { wrap, tipEl, slot };
+    };
+
+    wrap.addEventListener('mousemove', (ev) => {
+      showAt(ev.target, ev.clientX);
     });
-    wrap.addEventListener('mouseleave', () => tipEl.classList.add('hidden'));
+    wrap.addEventListener(
+      'pointerdown',
+      (ev) => {
+        showAt(ev.target, ev.clientX, ev.pointerType !== 'mouse');
+      },
+      { passive: true },
+    );
+    if (typeof PointerEvent === 'undefined') {
+      wrap.addEventListener(
+        'touchstart',
+        (ev) => {
+          const touch = (ev as TouchEvent).touches?.[0];
+          if (touch) showAt(ev.target, touch.clientX, true);
+        },
+        { passive: true },
+      );
+    }
+    wrap.addEventListener('mouseleave', hide);
+    wrap.addEventListener('focusout', hide);
   });
 }

@@ -27,6 +27,7 @@ import { fleetDevices, fleetGroups, refreshFleet } from '../composables/useFleet
 import { useHealthHistory } from '../composables/useHealthHistory';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { isSessionCurrent, runGuardedMutation, sessionEpoch } from '../composables/useSession';
+import { getAdjacentItem, useSwipeGesture } from '../composables/useSwipeGesture';
 import { pollSchedule } from '../composables/useSystemInfo';
 import { t } from '../i18n';
 import { icons } from '../icons';
@@ -384,6 +385,30 @@ function switchTab(next: DetailTab): void {
   );
 }
 
+const { handlers: swipeHandlers } = useSwipeGesture({
+  enabled: () =>
+    Boolean(
+      keepAlive.isActive.value &&
+      device.value &&
+      !editOpen.value &&
+      !deleteOpen.value &&
+      !state.mobileMenuOpen,
+    ),
+  onSwipeEnd({ direction }) {
+    const tabIds = subnavItems.value.map((item) => item[0]);
+    const next = getAdjacentItem(tabIds, activeTab.value, direction);
+    if (next) {
+      switchTab(next);
+      return true;
+    }
+    if (direction === 'right' && activeTab.value === tabIds[0]) {
+      navigate('/');
+      return true;
+    }
+    return false;
+  },
+});
+
 function onShowIps(): void {
   if (device.value) showDeviceIpsModal(device.value.name, ips.value);
 }
@@ -499,7 +524,13 @@ async function confirmDelete(): Promise<void> {
     <span class="spinner" /> {{ t('detail.loading') }}
   </div>
 
-  <div v-else-if="device">
+  <div
+    v-else-if="device"
+    @touchstart.passive="swipeHandlers.onTouchstart"
+    @touchmove.passive="swipeHandlers.onTouchmove"
+    @touchend="swipeHandlers.onTouchend"
+    @touchcancel="swipeHandlers.onTouchcancel"
+  >
     <!-- Hero Header -->
     <div id="dd-hero" class="host-hero card">
       <div class="rb wrap gsm">

@@ -152,7 +152,7 @@ export async function buildWeb() {
   const html =
     '<!doctype html><html lang="en" data-theme="dark"><head>' +
     '<meta charset="utf-8">' +
-    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' +
     '<title>CSLite — Fleet Control</title>' +
     `<link rel="stylesheet" href="/assets/${cssName}">` +
     `<script defer src="/assets/${jsName}"></script>` +

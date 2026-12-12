@@ -168,7 +168,7 @@ function onCheckChange(ev: Event) {
         @change="onCheckChange"
       >
     </td>
-    <td class="col-host" :data-lbl="t('dev.colHost')">
+    <td class="col-host td-host" :data-lbl="t('dev.colHost')">
       <div class="row gxs min-w-0">
         <button
           type="button"
@@ -193,7 +193,7 @@ function onCheckChange(ev: Event) {
         </a>
       </div>
     </td>
-    <td class="col-health" :data-lbl="t('dev.colHealth')">
+    <td class="col-health td-health" :data-lbl="t('dev.colHealth')">
       <div class="sxs">
         <div class="rb gxs">
           <span class="row gxs">

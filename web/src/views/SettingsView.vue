@@ -583,39 +583,39 @@ async function confirmDeleteUser(): Promise<void> {
 
         <template v-if="rs.provider === 'tencent_cos' || rs.provider === 'aliyun_oss' || rs.provider === 's3'">
           <div class="row gxs wrap">
-            <div class="field" style="flex:1;min-width:160px">
+            <div class="field rs-f-160">
               <label for="rs-bucket">{{ t('storage.bucketName') }}</label>
               <input id="rs-bucket" v-model="rs.bucket" class="input ism" type="text" placeholder="cslite-releases">
             </div>
-            <div class="field" style="flex:1;min-width:140px">
+            <div class="field rs-f-140">
               <label for="rs-region">{{ t('storage.region') }}</label>
               <input id="rs-region" v-model="rs.region" class="input ism" type="text" :placeholder="rs.provider === 'tencent_cos' ? 'ap-guangzhou' : rs.provider === 'aliyun_oss' ? 'cn-hangzhou' : 'us-east-1'">
             </div>
-            <div class="field" style="width:140px">
+            <div class="field rs-w-140">
               <label for="rs-scheme">{{ t('storage.directScheme') }}</label>
               <CustomSelect id="rs-scheme" :model-value="rs.scheme" :options="[['auto', t('storage.schemeAuto')], ['http', 'HTTP'], ['https', 'HTTPS']]" size="sm" @change="rs.scheme = $event === 'http' || $event === 'https' ? $event : 'auto'" />
             </div>
           </div>
           <div class="row gxs wrap">
-            <div class="field" style="flex:1;min-width:200px">
+            <div class="field rs-f-200">
               <label for="rs-endpoint">{{ t('storage.endpointLabel') }}</label>
               <input id="rs-endpoint" v-model="rs.endpoint" class="input ism" type="text" :placeholder="rs.provider === 's3' ? 's3.bitiful.net' : t('storage.endpointAutoPlaceholder')">
             </div>
-            <div class="field" style="flex:1;min-width:180px">
+            <div class="field rs-f-180">
               <label for="rs-custom-host">{{ t('storage.customHostLabel') }}</label>
               <input id="rs-custom-host" v-model="rs.customHost" class="input ism" type="text" placeholder="dl.example.com">
             </div>
-            <div class="field" style="width:140px">
+            <div class="field rs-w-140">
               <label for="rs-prefix">{{ t('storage.prefixLabel') }}</label>
               <input id="rs-prefix" v-model="rs.prefix" class="input ism" type="text" placeholder="releases">
             </div>
           </div>
           <div class="row gxs wrap">
-            <div class="field" style="flex:1;min-width:180px">
+            <div class="field rs-f-180">
               <label for="rs-ak">{{ rs.provider === 'tencent_cos' ? 'SecretId' : 'AccessKey ID' }}</label>
               <input id="rs-ak" v-model="rs.accessKey" class="input ism" type="text" autocomplete="off">
             </div>
-            <div class="field" style="flex:1;min-width:180px">
+            <div class="field rs-f-180">
               <label for="rs-sk">{{ rs.provider === 'tencent_cos' ? 'SecretKey' : 'AccessKey Secret' }}</label>
               <input id="rs-sk" v-model="rs.secretKey" class="input ism" type="password" autocomplete="new-password" :placeholder="rs.secretConfigured ? t('storage.secretConfiguredPlaceholder') : t('storage.secretPlaceholder')">
             </div>
@@ -631,15 +631,15 @@ async function confirmDeleteUser(): Promise<void> {
         </template>
 
         <div class="row gxs wrap">
-          <div class="field" style="flex:1;min-width:140px">
+          <div class="field rs-f-140">
             <label for="rs-max-ver">{{ t('storage.maxVersionsLabel') }}</label>
             <input id="rs-max-ver" v-model="rs.maxVersions" class="input ism" type="number" min="0" max="100">
           </div>
-          <div class="field" style="flex:1;min-width:160px">
+          <div class="field rs-f-160">
             <label for="rs-key-hourly">{{ t('storage.keyHourlyLabel') }}</label>
             <input id="rs-key-hourly" v-model="rs.keyHourly" class="input ism" type="number" min="0" max="10000">
           </div>
-          <div class="field" style="flex:1;min-width:160px">
+          <div class="field rs-f-160">
             <label for="rs-global-daily">{{ t('storage.globalDailyLabel') }}</label>
             <input id="rs-global-daily" v-model="rs.globalDaily" class="input ism" type="number" min="0" max="100000">
           </div>
@@ -659,7 +659,7 @@ async function confirmDeleteUser(): Promise<void> {
           {{ t('settings.apiKeysTitle') }}
           <button type="button" class="info-help-btn tip-trig" :data-hover-tip="t('settings.keysHelpTip')" :aria-label="t('settings.apiKeysHelpAria')" v-html="icons.alertCircle()" />
         </h3>
-        <form id="key-form" class="row gxs" @submit.prevent="handleCreateKey">
+        <form id="key-form" class="row gxs wrap key-form" @submit.prevent="handleCreateKey">
           <input id="key-name" v-model="newKeyName" class="input ism" type="text" :placeholder="t('settings.keyNamePlaceholder')">
           <button type="submit" class="btn bsm bp" :disabled="creatingKey"><span v-html="icons.plus()" /> {{ t('settings.generateApiKey') }}</button>
         </form>

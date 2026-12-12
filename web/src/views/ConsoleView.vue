@@ -384,7 +384,7 @@ async function syncFleet() {
 
     <div class="c-lay">
       <aside class="card c-tgt">
-        <div class="rb mb-2">
+        <div class="rb gxs wrap mb-2">
           <div class="tabs tabs-sm">
             <button
               type="button"
@@ -487,7 +487,7 @@ async function syncFleet() {
       <div class="smd">
         <section class="card">
           <form id="con-form" class="ssm" @submit.prevent="handleSubmit">
-            <div class="row gsm wrap">
+            <div class="row gsm wrap con-meta-row">
               <input
                 id="con-name"
                 v-model="cmdName"
@@ -502,7 +502,7 @@ async function syncFleet() {
                 size="sm"
                 extra-class="w-130 mono"
               />
-              <div class="row gxs">
+              <div class="row gxs con-timeout-wrap">
                 <label class="txs mut" for="con-timeout">{{ t('console.timeoutLabel') }}</label>
                 <input
                   id="con-timeout"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { useSwipeGesture } from '../../composables/useSwipeGesture';
 import { localeState, t, toggleLocale } from '../../i18n';
 import { icons } from '../../icons';
 import { navigate, routeState } from '../../router';
@@ -32,6 +33,59 @@ function closeDrawer() {
   state.mobileMenuOpen = false;
 }
 
+const isDragging = ref(false);
+const dragX = ref(0);
+
+function resetDrag() {
+  isDragging.value = false;
+  dragX.value = 0;
+}
+
+const drawerStyle = computed(() =>
+  isDragging.value ? { transform: `translate3d(${dragX.value}px, 0, 0)` } : undefined,
+);
+
+const backdropStyle = computed(() =>
+  isDragging.value ? { opacity: String(Math.max(0, 1 - Math.abs(dragX.value) / 280)) } : undefined,
+);
+
+const { handlers: swipeHandlers, reset: resetSwipe } = useSwipeGesture({
+  edgeGuardPx: 0,
+  respectExclusions: false,
+  minDistance: 44,
+  flickDistance: 28,
+  enabled: () => state.mobileMenuOpen,
+  onSwipeMove(detail) {
+    if (detail.dx < 0) {
+      isDragging.value = true;
+      dragX.value = Math.max(-280, Math.min(0, detail.dx));
+    } else if (isDragging.value) {
+      dragX.value = 0;
+    }
+  },
+  onSwipeEnd({ direction }) {
+    resetDrag();
+    if (direction === 'left') {
+      closeDrawer();
+      return true;
+    }
+    return false;
+  },
+  onSwipeCancel() {
+    resetDrag();
+  },
+});
+
+watch(
+  () => state.mobileMenuOpen,
+  (open) => {
+    if (!open) {
+      resetDrag();
+      resetSwipe();
+    }
+  },
+);
+
 function openHost(id: string) {
   closeDrawer();
   navigate(`/devices/${encodeURIComponent(id)}`);
@@ -45,8 +99,25 @@ function closeTab(id: string) {
 </script>
 
 <template>
-  <div class="d-bg" @click="closeDrawer" />
-  <aside class="mob-drawer">
+  <div
+    class="d-bg"
+    :class="{ 'is-dragging': isDragging }"
+    :style="backdropStyle"
+    @click="closeDrawer"
+    @touchstart.passive="swipeHandlers.onTouchstart"
+    @touchmove.passive="swipeHandlers.onTouchmove"
+    @touchend="swipeHandlers.onTouchend"
+    @touchcancel="swipeHandlers.onTouchcancel"
+  />
+  <aside
+    class="mob-drawer"
+    :class="{ 'is-dragging': isDragging }"
+    :style="drawerStyle"
+    @touchstart.passive="swipeHandlers.onTouchstart"
+    @touchmove.passive="swipeHandlers.onTouchmove"
+    @touchend="swipeHandlers.onTouchend"
+    @touchcancel="swipeHandlers.onTouchcancel"
+  >
     <div class="mob-hd">
       <div class="row gxs">
         <span v-html="icons.brand()" />

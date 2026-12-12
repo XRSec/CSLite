@@ -1,16 +1,29 @@
+import fs from 'node:fs';
+import { transformSync } from 'esbuild';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSSRApp, h, nextTick, ref } from 'vue';
+import * as VueRuntime from 'vue';
+import { createRenderer, createSSRApp, h, nextTick, ref, ssrContextKey, type Component } from 'vue';
+import { compileScript, compileTemplate, parse as parseSfc } from 'vue/compiler-sfc';
 import { renderToString } from 'vue/server-renderer';
 import { ErrorCode, type ExecutionDeviceResultDTO, type SystemInfoDTO, type UserDTO } from '../../shared/types';
 import { ApiError, api, setUnauthorizedHandler, type FleetSyncResult } from '../src/api';
 import App from '../src/App.vue';
+import AppModal from '../src/components/vue/AppModal.vue';
 import CodeBox from '../src/components/vue/CodeBox.vue';
 import CustomSelect from '../src/components/vue/CustomSelect.vue';
+import DeviceDetailPanels from '../src/components/vue/DeviceDetailPanels.vue';
+import DeviceMetricsPanel from '../src/components/vue/DeviceMetricsPanel.vue';
 import DeviceRow from '../src/components/vue/DeviceRow.vue';
 import HealthTimeline from '../src/components/vue/HealthTimeline.vue';
 import IpCopy from '../src/components/vue/IpCopy.vue';
+import LogPreviewModal from '../src/components/vue/LogPreviewModal.vue';
+import MobileDrawer from '../src/components/vue/MobileDrawer.vue';
+import MobileTabStrip from '../src/components/vue/MobileTabStrip.vue';
+import OsBadge from '../src/components/vue/OsBadge.vue';
 import PaginationBar from '../src/components/vue/PaginationBar.vue';
+import SettingsModals from '../src/components/vue/SettingsModals.vue';
 import StatusBadge from '../src/components/vue/StatusBadge.vue';
+import TopBar from '../src/components/vue/TopBar.vue';
 import UptimeDots from '../src/components/vue/UptimeDots.vue';
 import {
   invalidateQueryPrefix,
@@ -29,6 +42,7 @@ import {
   beginSession,
   ensureAuth,
   handleUnauthorized,
+  logoutSession,
   onSessionMismatch,
   resetSessionState,
   sessionEpoch,
@@ -53,7 +67,7 @@ import {
   saveUserPref,
   saveViewCache,
 } from '../src/lib/fleet-cache';
-import { parseHash } from '../src/router';
+import { parseHash, routeState, startVueRouter } from '../src/router';
 import { openHostTab, setTimezonePref, state } from '../src/state';
 import CommandsView from '../src/views/CommandsView.vue';
 import ConsoleView from '../src/views/ConsoleView.vue';
@@ -121,6 +135,475 @@ async function renderComponent(comp: Parameters<typeof h>[0], props: Record<stri
   return renderToString(app);
 }
 
+interface TestNode {
+  nodeType: number;
+  textContent: string;
+  parentNode: TestElement | null;
+}
+
+class TestElement implements TestNode {
+  nodeType = 1;
+  tag: string;
+  id = '';
+  className = '';
+  value = '';
+  innerHTML = '';
+  textContent = '';
+  disabled = false;
+  type = '';
+  attrs = new Map<string, string>();
+  dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
+  children: TestNode[] = [];
+  parentNode: TestElement | null = null;
+  listeners = new Map<string, Set<(ev?: unknown) => void>>();
+  _assign?: (val: unknown) => void;
+  private static readonly leafFallback = { addEventListener() {}, removeEventListener() {} };
+
+  constructor(tag: string) {
+    this.tag = tag.toLowerCase();
+  }
+
+  get isConnected(): boolean {
+    let cur: TestElement | null = this;
+    while (cur.parentNode) cur = cur.parentNode;
+    return cur.tag === 'body' || cur.tag === 'root';
+  }
+
+  get lastChild(): TestNode | typeof TestElement.leafFallback {
+    return this.children[this.children.length - 1] ?? TestElement.leafFallback;
+  }
+
+  classList = {
+    add: (cls: string) => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean));
+      set.add(cls);
+      this.className = Array.from(set).join(' ');
+    },
+    remove: (cls: string) => {
+      const set = new Set(this.className.split(/\s+/).filter(Boolean));
+      set.delete(cls);
+      this.className = Array.from(set).join(' ');
+    },
+    contains: (cls: string) => this.className.split(/\s+/).filter(Boolean).includes(cls),
+  };
+
+  addEventListener(type: string, fn: (ev?: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: (ev?: unknown) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  dispatchEvent(ev: {
+    type: string;
+    target?: unknown;
+    bubbles?: boolean;
+    preventDefault?: () => void;
+    stopPropagation?: () => void;
+    [key: string]: unknown;
+  }): void {
+    let stopped = false;
+    const origStop = ev.stopPropagation;
+    const event = {
+      preventDefault() {},
+      target: this,
+      currentTarget: this as TestElement | null,
+      ...ev,
+      stopPropagation() {
+        stopped = true;
+        origStop?.();
+      },
+    };
+    let cur: TestElement | null = this;
+    while (cur && !stopped) {
+      event.currentTarget = cur;
+      for (const fn of Array.from(cur.listeners.get(ev.type) ?? [])) {
+        fn(event);
+      }
+      if (ev.bubbles !== true) break;
+      cur = cur.parentNode;
+    }
+  }
+
+  setAttribute(k: string, v: string): void {
+    const val = String(v);
+    if (k === 'id') this.id = val;
+    else if (k === 'class') this.className = val;
+    else if (k.startsWith('data-')) {
+      const camel = k.slice(5).replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
+      this.dataset[camel] = val;
+    }
+    this.attrs.set(k, val);
+  }
+
+  getAttribute(k: string): string | null {
+    if (k === 'id') return this.id || null;
+    if (k === 'class') return this.className || null;
+    return this.attrs.get(k) ?? null;
+  }
+
+  removeAttribute(k: string): void {
+    if (k === 'id') this.id = '';
+    else if (k === 'class') this.className = '';
+    this.attrs.delete(k);
+  }
+
+  appendChild(child: TestNode): TestNode {
+    if (child.parentNode) {
+      const idx = child.parentNode.children.indexOf(child);
+      if (idx >= 0) child.parentNode.children.splice(idx, 1);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+
+  focus(): void {}
+
+  contains(other: unknown): boolean {
+    let cur = other as TestNode | null;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  find(pred: (el: TestElement) => boolean): TestElement | null {
+    if (pred(this)) return this;
+    for (const child of this.children) {
+      if (child instanceof TestElement) {
+        const hit = child.find(pred);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  findById(id: string): TestElement | null {
+    return this.find((el) => el.id === id);
+  }
+
+  querySelector(sel: string): TestElement | null {
+    if (sel.startsWith('#')) return this.findById(sel.slice(1));
+    if (sel.startsWith('.')) {
+      const cls = sel.slice(1);
+      return this.find((el) => el.classList.contains(cls));
+    }
+    return this.find((el) => el.tag === sel.toLowerCase());
+  }
+
+  querySelectorAll(sel: string): TestElement[] {
+    const out: TestElement[] = [];
+    const pred = (el: TestElement): boolean => {
+      if (sel.startsWith('#')) return el.id === sel.slice(1);
+      if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+      return el.tag === sel.toLowerCase();
+    };
+    const walk = (node: TestElement) => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) {
+        if (child instanceof TestElement) walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  collectText(): string {
+    const parts: string[] = [];
+    if (this.innerHTML) parts.push(this.innerHTML);
+    if (this.textContent) parts.push(this.textContent);
+    for (const child of this.children) {
+      if (child instanceof TestElement) parts.push(child.collectText());
+      else if (child.textContent) parts.push(child.textContent);
+    }
+    return parts.join(' ');
+  }
+}
+
+function addListenerValue(el: TestElement, event: string, val: unknown): void {
+  if (typeof val === 'function') {
+    el.addEventListener(event, val as (ev?: unknown) => void);
+  } else if (Array.isArray(val)) {
+    for (const item of val) {
+      if (typeof item === 'function') el.addEventListener(event, item as (ev?: unknown) => void);
+    }
+  }
+}
+
+function removeListenerValue(el: TestElement, event: string, val: unknown): void {
+  if (typeof val === 'function') {
+    el.removeEventListener(event, val as (ev?: unknown) => void);
+  } else if (Array.isArray(val)) {
+    for (const item of val) {
+      if (typeof item === 'function') el.removeEventListener(event, item as (ev?: unknown) => void);
+    }
+  }
+}
+
+const liveRenderer = createRenderer<TestNode, TestElement>({
+  createElement: (type) => new TestElement(type),
+  createText: (text) => ({ nodeType: 3, textContent: text, parentNode: null }),
+  createComment: (text) => ({ nodeType: 8, textContent: text, parentNode: null }),
+  setText: (node, text) => {
+    node.textContent = text;
+  },
+  setElementText: (el, text) => {
+    el.children = [];
+    el.textContent = text;
+  },
+  insert: (child, parent, anchor) => {
+    if (child.parentNode) {
+      const prevIdx = child.parentNode.children.indexOf(child);
+      if (prevIdx >= 0) child.parentNode.children.splice(prevIdx, 1);
+    }
+    child.parentNode = parent;
+    if (anchor) {
+      const idx = parent.children.indexOf(anchor);
+      if (idx >= 0) {
+        parent.children.splice(idx, 0, child);
+        return;
+      }
+    }
+    parent.children.push(child);
+  },
+  remove: (child) => {
+    if (!child.parentNode) return;
+    const idx = child.parentNode.children.indexOf(child);
+    if (idx >= 0) child.parentNode.children.splice(idx, 1);
+    child.parentNode = null;
+  },
+  insertStaticContent: (content, parent, anchor) => {
+    const el = new TestElement('static');
+    el.innerHTML = content;
+    el.parentNode = parent;
+    if (anchor) {
+      const idx = parent.children.indexOf(anchor);
+      if (idx >= 0) {
+        parent.children.splice(idx, 0, el);
+        return [el, el];
+      }
+    }
+    parent.children.push(el);
+    return [el, el];
+  },
+  parentNode: (node) => node.parentNode,
+  nextSibling: (node) => {
+    const p = node.parentNode;
+    if (!p) return null;
+    const idx = p.children.indexOf(node);
+    return idx >= 0 && idx + 1 < p.children.length ? p.children[idx + 1] : null;
+  },
+  patchProp: (el, key, prevValue, nextValue) => {
+    if (key.startsWith('on') && key.length > 2) {
+      const event = key.slice(2).replace(/(?:Once|Passive|Capture)+$/, '').toLowerCase();
+      removeListenerValue(el, event, prevValue);
+      addListenerValue(el, event, nextValue);
+      return;
+    }
+    if (key === 'class') {
+      el.className = typeof nextValue === 'string' ? nextValue : '';
+    } else if (key === 'id') {
+      el.id = nextValue == null ? '' : String(nextValue);
+    } else if (key === 'value') {
+      el.value = nextValue == null ? '' : String(nextValue);
+    } else if (key === 'disabled') {
+      el.disabled = Boolean(nextValue);
+    } else if (key === 'innerHTML') {
+      el.innerHTML = nextValue == null ? '' : String(nextValue);
+    } else if (key === 'style') {
+      el.style = nextValue && typeof nextValue === 'object' ? { ...(nextValue as Record<string, string>) } : {};
+    } else if (nextValue == null || nextValue === false) {
+      el.removeAttribute(key);
+    } else {
+      el.setAttribute(key, String(nextValue));
+    }
+  },
+});
+
+function setupLiveBrowserEnv(initialHash = '#/login') {
+  const body = new TestElement('body');
+  const root = new TestElement('root');
+  body.appendChild(root);
+
+  const docListeners = new Map<string, Set<(ev?: unknown) => void>>();
+  const testDoc = {
+    body,
+    activeElement: null,
+    getElementById: (id: string) => body.findById(id),
+    createElement: (tag: string) => new TestElement(tag),
+    querySelector: (sel: string) => body.querySelector(sel),
+    addEventListener: (type: string, fn: (ev?: unknown) => void) => {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: (ev?: unknown) => void) => {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+
+  let currentHash = initialHash;
+  const winListeners = new Map<string, Set<(ev?: unknown) => void>>();
+  const dispatchEvent = vi.fn((ev: Event) => {
+    for (const fn of Array.from(winListeners.get(ev.type) ?? [])) {
+      fn(ev);
+    }
+    return true;
+  });
+
+  const location = {
+    host: 'cslite.test',
+    get hash() {
+      return currentHash;
+    },
+    set hash(next: string) {
+      const normalized = next.startsWith('#') ? next : `#${next}`;
+      if (normalized === currentHash) return;
+      currentHash = normalized;
+      setTimeout(() => {
+        for (const fn of Array.from(winListeners.get('hashchange') ?? [])) {
+          fn(new Event('hashchange'));
+        }
+      }, 0);
+    },
+  };
+
+  const winStub = {
+    innerWidth: 1280,
+    getSelection: () => ({ toString: () => '' }),
+    location,
+    dispatchEvent,
+    addEventListener: (type: string, fn: (ev?: unknown) => void) => {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: (ev?: unknown) => void) => {
+      winListeners.get(type)?.delete(fn);
+    },
+    setTimeout: (...args: Parameters<typeof setTimeout>) => globalThis.setTimeout(...args),
+    clearTimeout: (...args: Parameters<typeof clearTimeout>) => globalThis.clearTimeout(...args),
+  };
+
+  vi.stubGlobal('localStorage', createMemoryStorage());
+  vi.stubGlobal('sessionStorage', createMemoryStorage());
+  vi.stubGlobal('document', testDoc);
+  vi.stubGlobal('window', winStub);
+  vi.stubGlobal('HashChangeEvent', class FakeHashChangeEvent extends Event {});
+
+  return { root, body, winStub, dispatchEvent };
+}
+
+function setInputValue(input: TestElement | null, val: string): void {
+  expect(input).not.toBeNull();
+  input!.value = val;
+  if (input!._assign) input!._assign(val);
+  input!.dispatchEvent({ type: 'input', target: input! });
+}
+
+type RenderableSfc = Component & { __file?: string; render?: (...args: unknown[]) => unknown };
+
+function attachClientRenders(comps: RenderableSfc[]): () => void {
+  const patched: RenderableSfc[] = [];
+  for (const comp of comps) {
+    if (comp.render || !comp.__file) continue;
+    const src = fs.readFileSync(comp.__file, 'utf8');
+    const { descriptor } = parseSfc(src, { filename: comp.__file });
+    if (!descriptor.template) continue;
+    const id = comp.__file;
+    const script = descriptor.script || descriptor.scriptSetup ? compileScript(descriptor, { id }) : null;
+    const tpl = compileTemplate({
+      source: descriptor.template.content,
+      filename: comp.__file,
+      id,
+      compilerOptions: { expressionPlugins: ['typescript'], bindingMetadata: script?.bindings },
+      ssr: false,
+    });
+    const tsBody = tpl.code
+      .replace(/import\s*\{([^}]+)\}\s*from\s*["']vue["']\s*;?/g, (_m, imports: string) => {
+        const destructured = imports
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((item) => item.replace(/\s+as\s+/g, ': '))
+          .join(', ');
+        return `const { ${destructured} } = Vue;`;
+      })
+      .replace(/export\s+function\s+render\s*\(/, 'return function render(');
+    const jsBody = transformSync(tsBody, { loader: 'ts' }).code;
+    comp.render = new Function('Vue', jsBody)(VueRuntime) as (...args: unknown[]) => unknown;
+    patched.push(comp);
+  }
+  return () => {
+    for (const comp of patched) {
+      delete comp.render;
+    }
+  };
+}
+
+function mountLiveApp() {
+  const restoreRenders = attachClientRenders([
+    App,
+    TopBar,
+    MobileTabStrip,
+    MobileDrawer,
+    OsBadge,
+    LoginView,
+    CodeBox,
+    DevicesView,
+    DashboardView,
+    ConsoleView,
+    GroupsView,
+    CommandsView,
+    LogsView,
+    LogPreviewModal,
+    SettingsView,
+    SettingsModals,
+    DeviceDetailView,
+    DeviceDetailPanels,
+    DeviceMetricsPanel,
+    AppModal,
+    CustomSelect,
+    DeviceRow,
+    StatusBadge,
+    IpCopy,
+    UptimeDots,
+    HealthTimeline,
+    PaginationBar,
+  ] as RenderableSfc[]);
+  const app = liveRenderer.createApp(App);
+  app.provide(ssrContextKey, { modules: new Set() });
+  return {
+    app,
+    teardown: () => {
+      app.unmount();
+      restoreRenders();
+    },
+  };
+}
+
 describe('Vue 3 components, composables, and router/api', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -134,6 +617,12 @@ describe('Vue 3 components, composables, and router/api', () => {
     clearFleetCache();
     clearUserPrefs();
     setTimezonePref('server');
+    state.mobileMenuOpen = false;
+    routeState.path = '/';
+    routeState.query = new URLSearchParams();
+    routeState.params = {};
+    routeState.ready = false;
+    routeState.seq = 0;
   });
 
   it('renders StatusBadge, IpCopy, CodeBox, CustomSelect, UptimeDots, and PaginationBar with XSS escaping', async () => {
@@ -845,5 +1334,644 @@ describe('Vue 3 components, composables, and router/api', () => {
     enabledRef.value = false;
     await nextTick();
     expect(qAudit.data.value).toBeUndefined();
+  });
+
+  it('redirects App.vue + LoginView to #/ after password login without manual refresh and tears down KeepAlive on logout', async () => {
+    const alice = makeUser(1, 'alice', 'alice@test.local', 1);
+    const { root, winStub, dispatchEvent } = setupLiveBrowserEnv('#/login');
+
+    let loginDeferred = createDeferred<Response>();
+    const fetchMock = vi.fn((input: string | URL | Request, _init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/auth/me') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ code: ErrorCode.UNAUTHORIZED, message: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url === '/api/auth/login') {
+        return loginDeferred.promise;
+      }
+      if (url === '/api/auth/logout') {
+        return Promise.resolve(jsonOkResponse({ ok: true }));
+      }
+      if (url === '/api/system/info') {
+        return Promise.resolve(
+          jsonOkResponse({
+            version: '1.3.0',
+            runtime: 'node',
+            db_dialect: 'sqlite',
+            allow_registration: false,
+            heartbeat_interval: 300,
+            poll_interval: 60,
+            timezone: 'UTC',
+            server_time: '2026-11-30T10:00:00Z',
+          }),
+        );
+      }
+      if (url.startsWith('/api/devices/health-history')) {
+        return Promise.resolve(jsonOkResponse({ range: '1h', interval_seconds: 60, buckets: [] }));
+      }
+      if (url.startsWith('/api/devices')) {
+        return Promise.resolve(jsonOkResponse({ total: 0, page: 1, per_page: 200, devices: [], groups: [] }));
+      }
+      return Promise.resolve(jsonOkResponse({}));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { app, teardown } = mountLiveApp();
+    app.mount(root);
+    try {
+      startVueRouter();
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(routeState.ready).toBe(true);
+      expect(routeState.path).toBe('/login');
+
+      const userInputBefore = root.findById('login-user');
+      const passInput = root.findById('login-pass');
+      const loginForm = root.findById('login-form');
+      expect(userInputBefore).not.toBeNull();
+      expect(loginForm).not.toBeNull();
+
+      setInputValue(userInputBefore, 'alice');
+      setInputValue(passInput, 'secret123');
+      loginForm!.dispatchEvent({ type: 'submit' });
+
+      const loginCall = fetchMock.mock.calls.find(([input]) => input === '/api/auth/login');
+      expect(loginCall).toBeDefined();
+      expect(JSON.parse(String(loginCall![1]?.body))).toEqual({
+        username: 'alice',
+        password: 'secret123',
+      });
+
+      const epochBeforeLogin = sessionEpoch.value;
+      loginDeferred.resolve(jsonOkResponse({ user: alice }));
+
+      // Flush Vue reactive updates + submitAccount continuation + defensive microtask (before async hashchange timer)
+      await flushMicrotasks(10);
+      await nextTick();
+
+      // LoginView was NOT unmounted/remounted when state.user & sessionEpoch changed
+      expect(state.user).toEqual(alice);
+      expect(sessionEpoch.value).toBeGreaterThan(epochBeforeLogin);
+      expect(root.findById('login-user')).toBe(userInputBefore);
+      expect(winStub.location.hash).toBe('#/');
+
+      const toastRoot = root.findById('toast-root');
+      expect(toastRoot?.children.length).toBe(1);
+      expect(toastRoot?.collectText()).toContain('alice');
+      expect(dispatchEvent).not.toHaveBeenCalled();
+
+      // Let browser hashchange timer fire -> router switches routeState.path to '/'
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(routeState.path).toBe('/');
+      expect(root.findById('login-form')).toBeNull();
+      expect(root.findById('shell')?.classList.contains('auth-only')).toBe(false);
+
+      const searchInput = root.findById('f-search');
+      expect(searchInput).not.toBeNull();
+      setInputValue(searchInput, 'edge-node-01');
+      expect(searchInput!.value).toBe('edge-node-01');
+
+      // Logout must tear down KeepAlive and return to LoginView
+      await logoutSession();
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(state.user).toBeNull();
+      expect(winStub.location.hash).toBe('#/login');
+      expect(routeState.path).toBe('/login');
+      expect(root.findById('login-form')).not.toBeNull();
+      expect(root.findById('f-search')).toBeNull();
+      expect(root.findById('shell')?.classList.contains('auth-only')).toBe(true);
+
+      // Re-login proves KeepAlive cache was destroyed on logout (fresh DevicesView search input)
+      loginDeferred = createDeferred<Response>();
+      setInputValue(root.findById('login-user'), 'alice');
+      setInputValue(root.findById('login-pass'), 'secret123');
+      root.findById('login-form')!.dispatchEvent({ type: 'submit' });
+      loginDeferred.resolve(jsonOkResponse({ user: alice }));
+
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(routeState.path).toBe('/');
+      expect(root.findById('f-search')?.value).toBe('');
+    } finally {
+      teardown();
+    }
+  });
+
+  it('defensive post-flush watcher redirects authenticated user from #/login even if submitAccount was cancelled mid-flight', async () => {
+    const alice = makeUser(1, 'alice', 'alice@test.local', 1);
+    const { root, winStub } = setupLiveBrowserEnv('#/login');
+
+    const loginDeferred = createDeferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === '/api/auth/me') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ code: ErrorCode.UNAUTHORIZED, message: 'Unauthorized' }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        if (url === '/api/auth/login') {
+          return loginDeferred.promise;
+        }
+        return Promise.resolve(jsonOkResponse({ total: 0, page: 1, per_page: 200, devices: [], groups: [], buckets: [] }));
+      }),
+    );
+
+    const { app, teardown } = mountLiveApp();
+    app.mount(root);
+    try {
+      startVueRouter();
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(routeState.ready).toBe(true);
+      expect(routeState.path).toBe('/login');
+
+      setInputValue(root.findById('login-user'), 'alice');
+      setInputValue(root.findById('login-pass'), 'secret123');
+      root.findById('login-form')!.dispatchEvent({ type: 'submit' });
+
+      // User switches to auth-code tab before login response returns, cancelling submitAccount's navigation
+      const codeTabBtn = root.find((el) => el.getAttribute('data-login-tab') === 'code');
+      expect(codeTabBtn).not.toBeNull();
+      codeTabBtn!.dispatchEvent({ type: 'click' });
+      await nextTick();
+      expect(root.findById('code-form')).not.toBeNull();
+
+      loginDeferred.resolve(jsonOkResponse({ user: alice }));
+      await flushMicrotasks(10);
+      await nextTick();
+
+      // submitAccount skipped toast + navigate, but App.vue defensive watcher redirected to #/
+      expect(state.user).toEqual(alice);
+      expect(root.findById('toast-root')?.children.length).toBe(0);
+      expect(winStub.location.hash).toBe('#/');
+
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(routeState.path).toBe('/');
+      expect(root.findById('login-form')).toBeNull();
+      expect(root.findById('f-search')).not.toBeNull();
+    } finally {
+      teardown();
+    }
+  });
+
+  function dispatchTouchSwipe(
+    target: TestElement,
+    opts: { startX: number; endX: number; startY?: number; endY?: number },
+  ): void {
+    const startY = opts.startY ?? 200;
+    const endY = opts.endY ?? startY;
+    const midX = Math.round((opts.startX + opts.endX) / 2);
+    const midY = Math.round((startY + endY) / 2);
+    target.dispatchEvent({
+      type: 'touchstart',
+      bubbles: true,
+      target,
+      touches: [{ clientX: opts.startX, clientY: startY }],
+      changedTouches: [{ clientX: opts.startX, clientY: startY }],
+    });
+    target.dispatchEvent({
+      type: 'touchmove',
+      bubbles: true,
+      target,
+      touches: [{ clientX: midX, clientY: midY }],
+      changedTouches: [{ clientX: midX, clientY: midY }],
+    });
+    target.dispatchEvent({
+      type: 'touchend',
+      bubbles: true,
+      target,
+      touches: [],
+      changedTouches: [{ clientX: opts.endX, clientY: endY }],
+    });
+  }
+
+  it('renders MobileTabStrip on mobile, navigates routes via swipe, toggles MobileDrawer, and respects exclusions', async () => {
+    const alice = makeUser(1, 'alice', 'alice@test.local', 1);
+    const { root, winStub } = setupLiveBrowserEnv('#/');
+    const prevWidth = winStub.innerWidth;
+    winStub.innerWidth = 390;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === '/api/auth/me') return Promise.resolve(jsonOkResponse(alice));
+        if (url === '/api/system/info') {
+          return Promise.resolve(
+            jsonOkResponse({
+              version: '1.3.0',
+              runtime: 'node',
+              db_dialect: 'sqlite',
+              allow_registration: false,
+              heartbeat_interval: 300,
+              poll_interval: 60,
+              timezone: 'UTC',
+              server_time: '2026-11-30T10:00:00Z',
+            }),
+          );
+        }
+        if (url.startsWith('/api/devices/health-history')) {
+          return Promise.resolve(jsonOkResponse({ range: '1h', interval_seconds: 60, buckets: [] }));
+        }
+        if (url.startsWith('/api/devices')) {
+          return Promise.resolve(jsonOkResponse({ total: 0, page: 1, per_page: 200, devices: [], groups: [] }));
+        }
+        if (url.startsWith('/api/commands')) {
+          return Promise.resolve(jsonOkResponse({ total: 0, commands: [] }));
+        }
+        return Promise.resolve(jsonOkResponse({}));
+      }),
+    );
+
+    const { app, teardown } = mountLiveApp();
+    app.mount(root);
+    try {
+      startVueRouter();
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(routeState.ready).toBe(true);
+      expect(routeState.path).toBe('/');
+
+      const strip = root.querySelector('.mob-tabs');
+      expect(strip).not.toBeNull();
+      const stripTabs = strip!.querySelectorAll('.mob-tab');
+      expect(stripTabs).toHaveLength(7);
+      expect(stripTabs[0]?.classList.contains('on')).toBe(true);
+
+      const viewRoot = root.findById('view-root');
+      expect(viewRoot).not.toBeNull();
+
+      // Swipe left on #view-root from '/' -> '/overview'
+      dispatchTouchSwipe(viewRoot!, { startX: 260, endX: 120 });
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+      expect(routeState.path).toBe('/overview');
+      expect(strip!.querySelectorAll('.mob-tab')[1]?.classList.contains('on')).toBe(true);
+
+      // Swipe right on #view-root from '/overview' -> '/'
+      dispatchTouchSwipe(viewRoot!, { startX: 120, endX: 260 });
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+      expect(routeState.path).toBe('/');
+      expect(strip!.querySelectorAll('.mob-tab')[0]?.classList.contains('on')).toBe(true);
+
+      // Swipe right on #view-root from '/' opens MobileDrawer
+      dispatchTouchSwipe(viewRoot!, { startX: 120, endX: 260 });
+      await nextTick();
+      expect(state.mobileMenuOpen).toBe(true);
+      expect(root.findById('shell')?.classList.contains('drawer-open')).toBe(true);
+
+      // Swipe left on .mob-drawer closes MobileDrawer
+      const drawer = root.querySelector('.mob-drawer');
+      expect(drawer).not.toBeNull();
+      dispatchTouchSwipe(drawer!, { startX: 220, endX: 100 });
+      await nextTick();
+      expect(state.mobileMenuOpen).toBe(false);
+      expect(root.findById('shell')?.classList.contains('drawer-open')).toBe(false);
+
+      // Swiping starting on input, .code-pre, or inside .m-bg does NOT trigger navigation
+      const searchInput = root.findById('f-search');
+      expect(searchInput).not.toBeNull();
+      dispatchTouchSwipe(searchInput!, { startX: 260, endX: 120 });
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(4);
+      expect(routeState.path).toBe('/');
+
+      const codePre = new TestElement('pre');
+      codePre.className = 'code-pre';
+      viewRoot!.appendChild(codePre);
+      dispatchTouchSwipe(codePre, { startX: 260, endX: 120 });
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(4);
+      expect(routeState.path).toBe('/');
+      codePre.remove();
+
+      const modalBg = new TestElement('div');
+      modalBg.className = 'm-bg';
+      const modalInner = new TestElement('div');
+      modalBg.appendChild(modalInner);
+      viewRoot!.appendChild(modalBg);
+      dispatchTouchSwipe(modalInner, { startX: 260, endX: 120 });
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(4);
+      expect(routeState.path).toBe('/');
+      modalBg.remove();
+    } finally {
+      winStub.innerWidth = prevWidth;
+      teardown();
+    }
+  });
+
+  it('switches LogsView sub-tabs via swipe and bubbles boundary right swipe from terminal to /commands', async () => {
+    const alice = makeUser(1, 'alice', 'alice@test.local', 1);
+    const { root, winStub } = setupLiveBrowserEnv('#/logs');
+    const prevWidth = winStub.innerWidth;
+    winStub.innerWidth = 390;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === '/api/auth/me') return Promise.resolve(jsonOkResponse(alice));
+        if (url === '/api/system/info') {
+          return Promise.resolve(
+            jsonOkResponse({
+              version: '1.3.0',
+              runtime: 'node',
+              db_dialect: 'sqlite',
+              allow_registration: false,
+              heartbeat_interval: 300,
+              poll_interval: 60,
+              timezone: 'UTC',
+              server_time: '2026-11-30T10:00:00Z',
+            }),
+          );
+        }
+        if (url.startsWith('/api/devices')) {
+          return Promise.resolve(jsonOkResponse({ total: 0, page: 1, per_page: 200, devices: [], groups: [] }));
+        }
+        if (url.startsWith('/api/logs/')) {
+          return Promise.resolve(jsonOkResponse({ total: 0, logs: [] }));
+        }
+        if (url.startsWith('/api/commands')) {
+          return Promise.resolve(jsonOkResponse({ total: 0, commands: [] }));
+        }
+        return Promise.resolve(jsonOkResponse({}));
+      }),
+    );
+
+    const { app, teardown } = mountLiveApp();
+    app.mount(root);
+    try {
+      startVueRouter();
+      await flushMicrotasks(8);
+      await nextTick();
+
+      expect(routeState.path).toBe('/logs');
+      const cardTbl = root.querySelector('.card-tbl');
+      expect(cardTbl).not.toBeNull();
+
+      const getActiveTabIdx = () =>
+        root
+          .querySelector('.tabs')!
+          .querySelectorAll('.tab-btn')
+          .findIndex((btn) => btn.classList.contains('active'));
+
+      expect(getActiveTabIdx()).toBe(0);
+
+      // Swipe left on LogsView switches terminal -> health and does NOT navigate route
+      dispatchTouchSwipe(cardTbl!, { startX: 260, endX: 120 });
+      await flushMicrotasks(6);
+      await nextTick();
+      expect(getActiveTabIdx()).toBe(1);
+      expect(routeState.path).toBe('/logs');
+
+      // Swipe right on LogsView switches health -> terminal
+      dispatchTouchSwipe(cardTbl!, { startX: 120, endX: 260 });
+      await flushMicrotasks(6);
+      await nextTick();
+      expect(getActiveTabIdx()).toBe(0);
+      expect(routeState.path).toBe('/logs');
+
+      // Swipe right from first tab (terminal) bubbles to App.vue and navigates to /commands
+      dispatchTouchSwipe(cardTbl!, { startX: 120, endX: 260 });
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+      expect(routeState.path).toBe('/commands');
+    } finally {
+      winStub.innerWidth = prevWidth;
+      teardown();
+    }
+  });
+
+  it('switches DeviceDetailView sub-tabs via swipe and returns to / on boundary right swipe from metrics', async () => {
+    const alice = makeUser(1, 'alice', 'alice@test.local', 1);
+    const { root, winStub } = setupLiveBrowserEnv('#/devices/dev_1');
+    const prevWidth = winStub.innerWidth;
+    winStub.innerWidth = 390;
+
+    const sampleDev = {
+      id: 'dev_1',
+      owner_id: 1,
+      name: 'edge-router-01',
+      platform: 'openwrt',
+      status: 'online' as const,
+      last_seen: '2026-11-30T10:00:00Z',
+      ip_address: '10.0.0.8',
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === '/api/auth/me') return Promise.resolve(jsonOkResponse(alice));
+        if (url === '/api/system/info') {
+          return Promise.resolve(
+            jsonOkResponse({
+              version: '1.3.0',
+              runtime: 'node',
+              db_dialect: 'sqlite',
+              allow_registration: false,
+              heartbeat_interval: 300,
+              poll_interval: 60,
+              timezone: 'UTC',
+              server_time: '2026-11-30T10:00:00Z',
+            }),
+          );
+        }
+        if (url === '/api/devices/dev_1') {
+          return Promise.resolve(jsonOkResponse(sampleDev));
+        }
+        if (url.startsWith('/api/devices/dev_1/health-history') || url.startsWith('/api/devices/health-history')) {
+          return Promise.resolve(jsonOkResponse({ range: '1h', interval_seconds: 60, buckets: [] }));
+        }
+        if (url.startsWith('/api/devices')) {
+          return Promise.resolve(jsonOkResponse({ total: 1, page: 1, per_page: 200, devices: [sampleDev], groups: [] }));
+        }
+        if (url.startsWith('/api/groups')) {
+          return Promise.resolve(jsonOkResponse({ groups: [] }));
+        }
+        if (url.startsWith('/api/logs/')) {
+          return Promise.resolve(jsonOkResponse({ total: 0, logs: [] }));
+        }
+        return Promise.resolve(jsonOkResponse({}));
+      }),
+    );
+
+    const { app, teardown } = mountLiveApp();
+    app.mount(root);
+    try {
+      startVueRouter();
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(10);
+      await nextTick();
+
+      expect(routeState.path).toBe('/devices/dev_1');
+      const hero = root.findById('dd-hero');
+      const subnav = root.findById('dd-subnav');
+      expect(hero).not.toBeNull();
+      expect(subnav).not.toBeNull();
+
+      const getActiveDetailIdx = () =>
+        subnav!.querySelectorAll('.ws-nav-item').findIndex((btn) => btn.classList.contains('active'));
+
+      expect(getActiveDetailIdx()).toBe(0);
+
+      // Swipe left on DeviceDetailView switches metrics -> terminal
+      dispatchTouchSwipe(hero!, { startX: 260, endX: 120 });
+      await flushMicrotasks(6);
+      await nextTick();
+      expect(getActiveDetailIdx()).toBe(1);
+      expect(routeState.path).toBe('/devices/dev_1');
+
+      // Swipe right on DeviceDetailView switches terminal -> metrics
+      dispatchTouchSwipe(hero!, { startX: 120, endX: 260 });
+      await flushMicrotasks(6);
+      await nextTick();
+      expect(getActiveDetailIdx()).toBe(0);
+      expect(routeState.path).toBe('/devices/dev_1');
+
+      // Swipe right from first tab (metrics) navigates back to '/'
+      dispatchTouchSwipe(hero!, { startX: 120, endX: 260 });
+      await new Promise((r) => setTimeout(r, 10));
+      await flushMicrotasks(8);
+      await nextTick();
+      expect(routeState.path).toBe('/');
+    } finally {
+      winStub.innerWidth = prevWidth;
+      teardown();
+    }
+  });
+
+  it('snaps MobileDrawer back on slow sub-threshold left drag and omits touch-action:pan-y on .swipe-stage', async () => {
+    const alice = makeUser(1, 'alice', 'alice@test.local', 1);
+    const { root, winStub } = setupLiveBrowserEnv('#/');
+    const prevWidth = winStub.innerWidth;
+    winStub.innerWidth = 390;
+
+    let nowMs = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === '/api/auth/me') return Promise.resolve(jsonOkResponse(alice));
+        if (url === '/api/system/info') {
+          return Promise.resolve(
+            jsonOkResponse({
+              version: '1.3.0',
+              runtime: 'node',
+              db_dialect: 'sqlite',
+              allow_registration: false,
+              heartbeat_interval: 300,
+              poll_interval: 60,
+              timezone: 'UTC',
+              server_time: '2026-11-30T10:00:00Z',
+            }),
+          );
+        }
+        if (url.startsWith('/api/devices/health-history')) {
+          return Promise.resolve(jsonOkResponse({ range: '1h', interval_seconds: 60, buckets: [] }));
+        }
+        if (url.startsWith('/api/devices')) {
+          return Promise.resolve(jsonOkResponse({ total: 0, page: 1, per_page: 200, devices: [], groups: [] }));
+        }
+        return Promise.resolve(jsonOkResponse({}));
+      }),
+    );
+
+    const { app, teardown } = mountLiveApp();
+    app.mount(root);
+    try {
+      startVueRouter();
+      await flushMicrotasks(8);
+      await nextTick();
+
+      state.mobileMenuOpen = true;
+      await nextTick();
+
+      const drawer = root.querySelector('.mob-drawer');
+      expect(drawer).not.toBeNull();
+      expect(state.mobileMenuOpen).toBe(true);
+
+      drawer!.dispatchEvent({
+        type: 'touchstart',
+        bubbles: true,
+        target: drawer!,
+        touches: [{ clientX: 200, clientY: 200 }],
+        changedTouches: [{ clientX: 200, clientY: 200 }],
+      });
+      nowMs += 180;
+      drawer!.dispatchEvent({
+        type: 'touchmove',
+        bubbles: true,
+        target: drawer!,
+        touches: [{ clientX: 172, clientY: 200 }],
+        changedTouches: [{ clientX: 172, clientY: 200 }],
+      });
+      await nextTick();
+
+      expect(drawer!.classList.contains('is-dragging')).toBe(true);
+      expect(drawer!.style.transform).toBe('translate3d(-28px, 0, 0)');
+
+      nowMs += 180;
+      drawer!.dispatchEvent({
+        type: 'touchend',
+        bubbles: true,
+        target: drawer!,
+        touches: [],
+        changedTouches: [{ clientX: 172, clientY: 200 }],
+      });
+      await nextTick();
+
+      expect(state.mobileMenuOpen).toBe(true);
+      expect(drawer!.classList.contains('is-dragging')).toBe(false);
+      expect(drawer!.style.transform).toBeUndefined();
+
+      const stylesCss = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+      const swipeStageRules = stylesCss.match(/\.swipe-stage\{[^}]*\}/g) ?? [];
+      expect(swipeStageRules.length).toBeGreaterThan(0);
+      for (const rule of swipeStageRules) {
+        expect(rule).not.toMatch(/touch-action\s*:\s*pan-y/i);
+      }
+
+      const uiBundleSrc = fs.readFileSync(new URL('../../server/src/ui-bundle.ts', import.meta.url), 'utf8');
+      const bundleSwipeRules = uiBundleSrc.match(/\.swipe-stage\{[^}]*\}/g) ?? [];
+      expect(bundleSwipeRules.length).toBeGreaterThan(0);
+      for (const rule of bundleSwipeRules) {
+        expect(rule).not.toMatch(/touch-action\s*:\s*pan-y/i);
+      }
+    } finally {
+      winStub.innerWidth = prevWidth;
+      teardown();
+    }
   });
 });

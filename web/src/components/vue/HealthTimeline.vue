@@ -32,6 +32,7 @@ const cap = ref(48);
 const tipText = ref('');
 const tipLeft = ref(0);
 let ro: ResizeObserver | null = null;
+let activeDot: HTMLElement | null = null;
 
 function recalc() {
   const el = stripRef.value;
@@ -50,16 +51,28 @@ function tipFor(b: HealthHistoryBucketDTO): string {
   return `${b.label} · ${t(BUCKET_KEYS[b.status])} · ${pctTxt}${fleetTxt}${hbTxt}`;
 }
 
-function showFor(ev: Event) {
-  const dot = (ev.target as Element | null)?.closest<HTMLElement>('[data-up-tip]');
-  const text = dot?.getAttribute('data-up-tip') || '';
+function showFor(ev: Event, toggleIfSame = false) {
+  const dot = (ev.target as { closest?: (sel: string) => HTMLElement | null } | null)?.closest?.('[data-up-tip]') ?? null;
+  const text = dot?.getAttribute?.('data-up-tip') || '';
   if (!text || !wrapRef.value || !dot) {
-    tipText.value = '';
+    hide();
     return;
   }
+  if (toggleIfSame && activeDot === dot && tipText.value) {
+    hide();
+    return;
+  }
+  activeDot = dot;
   tipText.value = text;
   void nextTick(() => {
-    if (!wrapRef.value || !tipRef.value) return;
+    if (
+      !wrapRef.value ||
+      !tipRef.value ||
+      typeof wrapRef.value.getBoundingClientRect !== 'function' ||
+      typeof dot.getBoundingClientRect !== 'function'
+    ) {
+      return;
+    }
     const rect = wrapRef.value.getBoundingClientRect();
     const dRect = dot.getBoundingClientRect();
     const cx = dRect.left + dRect.width / 2 - rect.left;
@@ -69,8 +82,27 @@ function showFor(ev: Event) {
   });
 }
 
+function onPointerDown(ev: PointerEvent) {
+  showFor(ev, ev.pointerType !== 'mouse');
+}
+
 function hide() {
   tipText.value = '';
+  activeDot = null;
+}
+
+function onDocPointerDown(ev: Event) {
+  if (!tipText.value || !wrapRef.value) return;
+  const target = ev.target;
+  if (
+    typeof Node !== 'undefined' &&
+    target instanceof Node &&
+    typeof wrapRef.value.contains === 'function' &&
+    wrapRef.value.contains(target)
+  ) {
+    return;
+  }
+  hide();
 }
 
 onMounted(() => {
@@ -79,13 +111,21 @@ onMounted(() => {
     ro = new ResizeObserver(() => requestAnimationFrame(recalc));
     ro.observe(wrapRef.value);
   }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('pointerdown', onDocPointerDown, { passive: true });
+  }
 });
 
 onActivated(() => void nextTick(recalc));
 
 watch(() => props.buckets.length, () => void nextTick(recalc));
 
-onBeforeUnmount(() => ro?.disconnect());
+onBeforeUnmount(() => {
+  ro?.disconnect();
+  if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('pointerdown', onDocPointerDown);
+  }
+});
 </script>
 
 <template>
@@ -93,6 +133,7 @@ onBeforeUnmount(() => ro?.disconnect());
     ref="wrapRef"
     class="up-wrap"
     @mousemove="showFor"
+    @pointerdown.passive="onPointerDown"
     @focusin="showFor"
     @mouseleave="hide"
     @focusout="hide"

@@ -13,6 +13,7 @@ import { useCachedQuery } from '../composables/useCachedQuery';
 import { fleetDevices, hydrateFleetFromCache, refreshFleet } from '../composables/useFleet';
 import { useKeepAliveView } from '../composables/useKeepAliveView';
 import { currentUserId, isAdmin, runGuardedMutation } from '../composables/useSession';
+import { getAdjacentItem, useSwipeGesture } from '../composables/useSwipeGesture';
 import { ensureSystemInfo } from '../composables/useSystemInfo';
 import { t } from '../i18n';
 import { icons } from '../icons';
@@ -350,6 +351,20 @@ function selectTab(nextTab: LogTab) {
   updateFilter(() => { tab.value = nextTab; });
 }
 
+const { handlers: swipeHandlers } = useSwipeGesture({
+  enabled: () =>
+    Boolean(view.isActive.value && !preview.value && !cleanupOpen.value && !state.mobileMenuOpen),
+  onSwipeEnd({ direction }) {
+    const tabIds = tabItems.value.map((item) => item[0]);
+    const next = getAdjacentItem(tabIds, tab.value, direction);
+    if (next) {
+      selectTab(next);
+      return true;
+    }
+    return false;
+  },
+});
+
 function selectHealthMode(nextMode: HealthLogMode) {
   if (nextMode === healthMode.value) return;
   updateFilter(() => { healthMode.value = nextMode; });
@@ -429,7 +444,12 @@ async function submitCleanup() {
 </script>
 
 <template>
-  <div>
+  <div
+    @touchstart.passive="swipeHandlers.onTouchstart"
+    @touchmove.passive="swipeHandlers.onTouchmove"
+    @touchend="swipeHandlers.onTouchend"
+    @touchcancel="swipeHandlers.onTouchcancel"
+  >
     <div class="page-head">
       <div>
         <h2 class="page-title">{{ t('logs.title') }}</h2>
