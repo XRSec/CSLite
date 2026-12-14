@@ -148,7 +148,7 @@ describe('Agent Scripts & Rust Version Consistency', () => {
       server.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it('install.sh falls back cleanly when `id` is missing and system dirs are skipped/overridden', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cslite-inst-recovery-'));

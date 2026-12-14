@@ -1,11 +1,12 @@
 use std::env;
+use std::path::PathBuf;
 use std::process;
 
 use cslite_core::agent_core::{install_signal_handlers, should_stop, AgentRuntime};
 use cslite_core::config::{load_config, mask_secret, CliOverrides, DEFAULT_VERSION};
 use cslite_core::exec::execute_command;
 use cslite_core::metrics::detect_platform;
-use cslite_core::service::{install_service, uninstall_service, InstallOptions};
+use cslite_core::service::{install_service, run_self_uninstall, uninstall_service, InstallOptions};
 use cslite_core::upgrader::{upgrade_file_path, write_upgrade_request, UpgradeRequest};
 
 fn print_usage() {
@@ -167,6 +168,66 @@ fn run() -> Result<(), String> {
             let filtered: Vec<String> = rest.iter().filter(|a| *a != "--purge").cloned().collect();
             let (ov, _, _) = parse_common_flags(&filtered)?;
             uninstall_service(&ov.config_file, ov.user_mode, purge)
+        }
+        "self-uninstall" => {
+            let mut origin_exe: Option<PathBuf> = None;
+            let mut parent_pid: Option<u32> = None;
+            let mut config_file = String::new();
+            let mut user_mode = false;
+            let mut i = 0;
+            while i < rest.len() {
+                let a = rest[i].as_str();
+                if let Some((k, v)) = a.split_once('=') {
+                    match k {
+                        "--origin-exe" => {
+                            if !v.is_empty() {
+                                origin_exe = Some(PathBuf::from(v));
+                            }
+                        }
+                        "--parent-pid" => {
+                            parent_pid = v.parse::<u32>().ok().filter(|&p| p > 0);
+                        }
+                        "--config" | "-config" => config_file = v.to_string(),
+                        other => return Err(format!("unknown option {other}")),
+                    }
+                    i += 1;
+                    continue;
+                }
+                match a {
+                    "--origin-exe" => {
+                        i += 1;
+                        let v = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value for --origin-exe".to_string())?;
+                        if !v.is_empty() {
+                            origin_exe = Some(PathBuf::from(v));
+                        }
+                    }
+                    "--parent-pid" => {
+                        i += 1;
+                        let v = rest
+                            .get(i)
+                            .ok_or_else(|| "missing value for --parent-pid".to_string())?;
+                        parent_pid = v.parse::<u32>().ok().filter(|&p| p > 0);
+                    }
+                    "--config" | "-config" => {
+                        i += 1;
+                        config_file = rest
+                            .get(i)
+                            .cloned()
+                            .ok_or_else(|| "missing value for --config".to_string())?;
+                    }
+                    "--user" => user_mode = true,
+                    other => return Err(format!("unknown option {other}")),
+                }
+                i += 1;
+            }
+            let cfg = load_config(&CliOverrides {
+                config_file,
+                user_mode,
+                ..Default::default()
+            })?;
+            run_self_uninstall(origin_exe.as_deref(), parent_pid, &cfg)
         }
         "upgrade" => {
             let mut upg_url = String::new();

@@ -11,10 +11,10 @@ pub mod upgrader;
 
 #[cfg(test)]
 mod tests {
-    use crate::client::normalize_server_url;
+    use crate::client::{normalize_server_url, ApiError};
     use crate::config::{
         clear_config_identity, load_config, load_state, save_state, upsert_config_identity,
-        AgentState, CliOverrides,
+        AgentState, CliOverrides, Paths,
     };
     use crate::exec::sanitize_and_truncate;
     use crate::json::{json_str, parse_json};
@@ -24,7 +24,9 @@ mod tests {
     };
     use crate::protocol::{
         decode_poll_commands, decode_register, HeartbeatRequest, RegisterRequest, ResultRequest,
+        CODE_DEVICE_DELETED, CODE_DEVICE_NOT_FOUND, CODE_INTERNAL_ERROR,
     };
+    use crate::service::purge_agent_files;
     use crate::sha256::sha256_bytes;
     use crate::upgrader::{
         load_upgrade_request, parse_sha256sums_for_asset, write_upgrade_request, UpgradeRequest,
@@ -284,5 +286,164 @@ mod tests {
         let _ = good_req;
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn api_error_device_deleted_classification() {
+        let deleted = ApiError {
+            http_status: 404,
+            code: CODE_DEVICE_DELETED,
+            message: "device deleted".into(),
+        };
+        assert!(deleted.is_device_deleted());
+        assert!(!deleted.is_device_not_found());
+        assert!(!deleted.is_retryable());
+
+        let missing = ApiError {
+            http_status: 404,
+            code: CODE_DEVICE_NOT_FOUND,
+            message: "device not found".into(),
+        };
+        assert!(!missing.is_device_deleted());
+        assert!(missing.is_device_not_found());
+
+        let auth_err = ApiError {
+            http_status: 401,
+            code: 40003,
+            message: "invalid api key".into(),
+        };
+        assert!(!auth_err.is_device_deleted());
+
+        let srv_err = ApiError {
+            http_status: 500,
+            code: CODE_INTERNAL_ERROR,
+            message: "internal".into(),
+        };
+        assert!(!srv_err.is_device_deleted());
+        assert!(srv_err.is_retryable());
+    }
+
+    #[test]
+    fn config_no_self_uninstall_parsing() {
+        let dir = std::env::temp_dir().join(format!("cslite_no_uninst_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.env");
+
+        std::fs::write(&cfg_path, "CSLITE_SERVER=http://127.0.0.1:3000\n").unwrap();
+        let cfg = load_config(&CliOverrides {
+            config_file: cfg_path.to_string_lossy().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!cfg.no_self_uninstall);
+
+        for truthy in ["1", "true", "YES", "on"] {
+            std::fs::write(
+                &cfg_path,
+                format!("CSLITE_SERVER=http://127.0.0.1:3000\nCSLITE_NO_SELF_UNINSTALL={truthy}\n"),
+            )
+            .unwrap();
+            let c = load_config(&CliOverrides {
+                config_file: cfg_path.to_string_lossy().into(),
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(c.no_self_uninstall, "expected true for {truthy}");
+        }
+
+        std::fs::write(&cfg_path, "CSLITE_NO_SELF_UNINSTALL=false\n").unwrap();
+        std::env::set_var("CSLITE_NO_SELF_UNINSTALL", "1");
+        let c_env = load_config(&CliOverrides {
+            config_file: cfg_path.to_string_lossy().into(),
+            ..Default::default()
+        })
+        .unwrap();
+        std::env::remove_var("CSLITE_NO_SELF_UNINSTALL");
+        assert!(c_env.no_self_uninstall);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_agent_files_removes_agent_artifacts_and_preserves_unrelated() {
+        let root = std::env::temp_dir().join(format!("cslite_purge_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cfg_dir = root.join("cfg");
+        let state_dir = root.join("state");
+        let bin_dir = root.join("bin");
+        let logs_dir = root.join("logs");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&logs_dir).unwrap();
+
+        let cfg_file = cfg_dir.join("config.env");
+        let state_file = state_dir.join("state.env");
+        let log_file = logs_dir.join("cslite-agent.log");
+        std::fs::write(&cfg_file, "CSLITE_KEY=k\n").unwrap();
+        std::fs::write(&state_file, "CSLITE_AGENT_ID=a\n").unwrap();
+        std::fs::write(state_dir.join("upgrade.env"), "URL=u\n").unwrap();
+        std::fs::write(state_dir.join("daemon-status.json"), "{}").unwrap();
+        std::fs::write(state_dir.join("failed-upgrades.env"), "v1\n").unwrap();
+        std::fs::write(state_dir.join("cslite-agent.log"), "log\n").unwrap();
+        std::fs::write(&log_file, "custom log\n").unwrap();
+
+        let unrelated_state = state_dir.join("unrelated.txt");
+        std::fs::write(&unrelated_state, "keep").unwrap();
+
+        let origin_exe = bin_dir.join("cslite-agent");
+        let origin_bak = bin_dir.join("cslite-agent.bak");
+        let origin_new = bin_dir.join("cslite-agent.new");
+        let unrelated_bin = bin_dir.join("other-tool");
+        std::fs::write(&origin_exe, b"bin").unwrap();
+        std::fs::write(&origin_bak, b"bak").unwrap();
+        std::fs::write(&origin_new, b"new").unwrap();
+        std::fs::write(&unrelated_bin, b"other").unwrap();
+
+        #[cfg(unix)]
+        let daemon_link = {
+            let link = bin_dir.join("cslite-daemon");
+            std::os::unix::fs::symlink(&origin_exe, &link).unwrap();
+            link
+        };
+
+        let paths = Paths {
+            config_dir: cfg_dir.clone(),
+            config_file: cfg_file.clone(),
+            state_dir: state_dir.clone(),
+            state_file: state_file.clone(),
+            log_file: log_file.clone(),
+        };
+        purge_agent_files(&paths, Some(&origin_exe));
+
+        assert!(!cfg_file.exists());
+        assert!(!cfg_dir.exists(), "empty config_dir should be removed");
+        assert!(!state_file.exists());
+        assert!(!state_dir.join("upgrade.env").exists());
+        assert!(!state_dir.join("daemon-status.json").exists());
+        assert!(!state_dir.join("failed-upgrades.env").exists());
+        assert!(!state_dir.join("cslite-agent.log").exists());
+        assert!(!log_file.exists());
+        assert!(unrelated_state.exists(), "unrelated file must be preserved");
+        assert!(state_dir.exists(), "non-empty state_dir must be preserved");
+
+        assert!(!origin_exe.exists());
+        assert!(!origin_bak.exists());
+        assert!(!origin_new.exists());
+        assert!(unrelated_bin.exists(), "unrelated binary must be preserved");
+        #[cfg(unix)]
+        assert!(
+            std::fs::symlink_metadata(&daemon_link).is_err(),
+            "cslite-daemon symlink should be removed"
+        );
+
+        // Regular (non-symlink) cslite-daemon file must NOT be removed
+        let regular_daemon = bin_dir.join("cslite-daemon");
+        std::fs::write(&regular_daemon, b"real-file").unwrap();
+        purge_agent_files(&paths, Some(&origin_exe));
+        assert!(regular_daemon.exists(), "non-symlink cslite-daemon must not be removed");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -45,6 +45,11 @@ export const SQLITE_DDL_STATEMENTS: readonly string[] = [
   'CREATE INDEX IF NOT EXISTS idx_auth_codes_device_id ON auth_codes (device_id)',
   'CREATE INDEX IF NOT EXISTS idx_auth_codes_expires_at ON auth_codes (expires_at)',
   "CREATE TABLE IF NOT EXISTS device_upgrade_skips (device_id TEXT NOT NULL, version TEXT NOT NULL, sha256 TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, PRIMARY KEY (device_id, version, sha256))",
+  'CREATE TABLE IF NOT EXISTS device_deletion_tombstones (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, agent_id TEXT, api_key_hash TEXT, deleted_at TEXT NOT NULL, expires_at TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS idx_device_tombstones_device_id ON device_deletion_tombstones (device_id)',
+  'CREATE INDEX IF NOT EXISTS idx_device_tombstones_agent_id ON device_deletion_tombstones (agent_id)',
+  'CREATE INDEX IF NOT EXISTS idx_device_tombstones_api_key_hash ON device_deletion_tombstones (api_key_hash)',
+  'CREATE INDEX IF NOT EXISTS idx_device_tombstones_expires_at ON device_deletion_tombstones (expires_at)',
 ];
 
 export const MYSQL_DDL_STATEMENTS: readonly string[] = [
@@ -64,4 +69,5 @@ export const MYSQL_DDL_STATEMENTS: readonly string[] = [
   'CREATE TABLE IF NOT EXISTS device_groups (device_id VARCHAR(64) NOT NULL, group_id VARCHAR(64) NOT NULL, created_at VARCHAR(32) NOT NULL, PRIMARY KEY (device_id, group_id), INDEX idx_device_groups_group_id (group_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
   'CREATE TABLE IF NOT EXISTS auth_codes (id VARCHAR(64) PRIMARY KEY, device_id VARCHAR(64) NOT NULL, user_id INT NOT NULL, totp_secret VARCHAR(128) NOT NULL, api_key_secret VARCHAR(512) NOT NULL, remaining_uses INT NOT NULL DEFAULT 5, max_uses INT NOT NULL DEFAULT 5, failed_attempts INT NOT NULL DEFAULT 0, expires_at VARCHAR(32) NOT NULL, created_at VARCHAR(32) NOT NULL, INDEX idx_auth_codes_device_id (device_id), INDEX idx_auth_codes_expires_at (expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
   "CREATE TABLE IF NOT EXISTS device_upgrade_skips (device_id VARCHAR(64) NOT NULL, version VARCHAR(64) NOT NULL, sha256 VARCHAR(64) NOT NULL DEFAULT '', reason VARCHAR(255) NOT NULL DEFAULT '', created_at VARCHAR(32) NOT NULL, PRIMARY KEY (device_id, version, sha256)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+  'CREATE TABLE IF NOT EXISTS device_deletion_tombstones (id VARCHAR(64) PRIMARY KEY, device_id VARCHAR(64) NOT NULL, agent_id VARCHAR(64) NULL, api_key_hash VARCHAR(128) NULL, deleted_at VARCHAR(32) NOT NULL, expires_at VARCHAR(32) NOT NULL, INDEX idx_device_tombstones_device_id (device_id), INDEX idx_device_tombstones_agent_id (agent_id), INDEX idx_device_tombstones_api_key_hash (api_key_hash), INDEX idx_device_tombstones_expires_at (expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4',
 ];

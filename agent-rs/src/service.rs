@@ -3,8 +3,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{resolve_paths, write_atomic_file};
+use crate::config::{resolve_paths, write_atomic_file, Config, Paths};
 
 #[derive(Debug, Clone, Default)]
 pub struct InstallOptions {
@@ -241,8 +242,8 @@ fn install_openwrt(service_bin: &Path, cfg_dir: &Path, cfg_path: &Path) -> Resul
     Ok(())
 }
 
-fn install_systemd(service_bin: &Path, cfg_dir: &Path, cfg_path: &Path, user_mode: bool) -> Result<(), String> {
-    let unit_path = if user_mode {
+fn systemd_unit_path(user_mode: bool) -> PathBuf {
+    if user_mode {
         let base = env::var("XDG_CONFIG_HOME")
             .ok()
             .filter(|s| !s.is_empty())
@@ -254,7 +255,11 @@ fn install_systemd(service_bin: &Path, cfg_dir: &Path, cfg_path: &Path, user_mod
         base.join("systemd/user/cslite-agent.service")
     } else {
         PathBuf::from("/etc/systemd/system/cslite-agent.service")
-    };
+    }
+}
+
+fn install_systemd(service_bin: &Path, cfg_dir: &Path, cfg_path: &Path, user_mode: bool) -> Result<(), String> {
+    let unit_path = systemd_unit_path(user_mode);
 
     let (after_line, wants_line, wanted_by, user_flag) = if user_mode {
         ("default.target", "", "default.target", " --user")
@@ -428,53 +433,342 @@ pub fn install_service(opts: &InstallOptions) -> Result<(), String> {
     }
 }
 
-pub fn uninstall_service(config_file: &str, user_mode: bool, purge: bool) -> Result<(), String> {
-    let paths = resolve_paths(config_file, user_mode);
+#[cfg(target_os = "macos")]
+fn macos_launchd_target(user_mode: bool) -> (PathBuf, String) {
+    let label = "com.cslite.agent";
+    if user_mode || !crate::config::is_root_user() {
+        let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let uid = unsafe { libc::getuid() };
+        (
+            PathBuf::from(&home).join(format!("Library/LaunchAgents/{label}.plist")),
+            format!("gui/{uid}"),
+        )
+    } else {
+        (
+            PathBuf::from(format!("/Library/LaunchDaemons/{label}.plist")),
+            "system".to_string(),
+        )
+    }
+}
 
+fn remove_pid_files() {
+    let tmp_dir = env::var("TMPDIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/tmp".to_string());
+    let _ = fs::remove_file(PathBuf::from(&tmp_dir).join("cslite-agent.pid"));
+    if tmp_dir != "/tmp" {
+        let _ = fs::remove_file("/tmp/cslite-agent.pid");
+    }
+}
+
+pub fn clean_current_exe() -> Result<PathBuf, String> {
+    let exe = env::current_exe().map_err(|e| format!("resolve current_exe: {e}"))?;
+    let s = exe.to_string_lossy();
+    Ok(PathBuf::from(s.strip_suffix(" (deleted)").unwrap_or(&s)))
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn paths_from_config(cfg: &Config) -> Paths {
+    let mut p = resolve_paths(cfg.config_path.to_str().unwrap_or(""), cfg.user_mode);
+    if !cfg.config_path.as_os_str().is_empty() {
+        if let Some(parent) = cfg.config_path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            p.config_dir = parent.to_path_buf();
+        }
+        p.config_file = cfg.config_path.clone();
+    }
+    if !cfg.state_path.as_os_str().is_empty() {
+        if let Some(parent) = cfg.state_path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            p.state_dir = parent.to_path_buf();
+        }
+        p.state_file = cfg.state_path.clone();
+    }
+    if !cfg.log_path.as_os_str().is_empty() {
+        p.log_file = cfg.log_path.clone();
+    }
+    p
+}
+
+pub fn purge_agent_files(paths: &Paths, origin_exe: Option<&Path>) {
+    if !paths.config_file.as_os_str().is_empty() {
+        let _ = fs::remove_file(&paths.config_file);
+    }
+    if !paths.state_file.as_os_str().is_empty() {
+        let _ = fs::remove_file(&paths.state_file);
+    }
+    for name in [
+        "config.env",
+        "state.env",
+        "upgrade.env",
+        "daemon-status.json",
+        "failed-upgrades.env",
+    ] {
+        let _ = fs::remove_file(paths.state_dir.join(name));
+        let _ = fs::remove_file(paths.config_dir.join(name));
+    }
+    if !paths.log_file.as_os_str().is_empty() {
+        let _ = fs::remove_file(&paths.log_file);
+    }
+    let _ = fs::remove_file(paths.state_dir.join("cslite-agent.log"));
+    let _ = fs::remove_file(paths.config_dir.join("cslite-agent.log"));
+
+    let _ = fs::remove_dir(&paths.state_dir);
+    if paths.config_dir != paths.state_dir {
+        let _ = fs::remove_dir(&paths.config_dir);
+    }
+
+    let current_exe = clean_current_exe().ok();
+    if let Some(orig) = origin_exe.filter(|p| !p.as_os_str().is_empty()) {
+        let is_tmp_helper_same = current_exe.as_ref().is_some_and(|cur| {
+            cur == orig
+                && cur
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("cslite-agent-uninstall-"))
+        });
+        if !is_tmp_helper_same {
+            let _ = fs::remove_file(orig);
+            let _ = fs::remove_file(append_suffix(orig, ".bak"));
+            let _ = fs::remove_file(append_suffix(orig, ".new"));
+            if let Some(dir) = orig.parent().filter(|d| !d.as_os_str().is_empty()) {
+                let daemon_link = dir.join("cslite-daemon");
+                if let Ok(meta) = fs::symlink_metadata(&daemon_link) {
+                    if meta.file_type().is_symlink() {
+                        let _ = fs::remove_file(&daemon_link);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(cur) = current_exe {
+        if cur
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("cslite-agent-uninstall-"))
+        {
+            let _ = fs::remove_file(&cur);
+        }
+    }
+}
+
+fn disable_and_remove_service_defs(user_mode: bool) {
     #[cfg(target_os = "macos")]
     {
-        let label = "com.cslite.agent";
-        let (plist_path, domain) = if user_mode {
-            let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            let uid = unsafe { libc::getuid() };
-            (
-                PathBuf::from(&home).join(format!("Library/LaunchAgents/{label}.plist")),
-                format!("gui/{uid}"),
-            )
-        } else {
-            (
-                PathBuf::from(format!("/Library/LaunchDaemons/{label}.plist")),
-                "system".to_string(),
-            )
-        };
-        let _ = run_cmd_ok("launchctl", &["bootout", &format!("{domain}/{label}")]);
+        let (plist_path, _) = macos_launchd_target(user_mode);
         let _ = fs::remove_file(&plist_path);
     }
 
     #[cfg(not(target_os = "macos"))]
     {
-        if is_openwrt() && Path::new("/etc/init.d/cslite-agent").exists() {
-            let _ = run_cmd_ok("/etc/init.d/cslite-agent", &["stop"]);
+        let init_path = Path::new("/etc/init.d/cslite-agent");
+        if init_path.exists() && is_openwrt() {
             let _ = run_cmd_ok("/etc/init.d/cslite-agent", &["disable"]);
-        } else if Path::new("/run/systemd/system").is_dir() && which("systemctl") {
+            let _ = fs::remove_file(init_path);
+        }
+        if which("systemctl") {
+            let unit_path = systemd_unit_path(user_mode);
             if user_mode {
-                let _ = run_cmd_ok("systemctl", &["--user", "stop", "cslite-agent"]);
                 let _ = run_cmd_ok("systemctl", &["--user", "disable", "cslite-agent"]);
+                let _ = fs::remove_file(&unit_path);
+                let _ = run_cmd_ok("systemctl", &["--user", "daemon-reload"]);
             } else {
-                let _ = run_cmd_ok("systemctl", &["stop", "cslite-agent"]);
                 let _ = run_cmd_ok("systemctl", &["disable", "cslite-agent"]);
+                let _ = fs::remove_file(&unit_path);
+                let _ = run_cmd_ok("systemctl", &["daemon-reload"]);
             }
-        } else if is_openrc() {
-            let _ = run_cmd_ok("rc-service", &["cslite-agent", "stop"]);
+        }
+        if which("rc-update") || is_openrc() {
             let _ = run_cmd_ok("rc-update", &["del", "cslite-agent", "default"]);
+            if init_path.exists() && !is_openwrt() {
+                let _ = fs::remove_file(init_path);
+            }
         }
     }
 
-    if purge {
-        for name in ["config.env", "state.env", "upgrade.env", "daemon-status.json", "failed-upgrades.env"] {
-            let _ = fs::remove_file(paths.state_dir.join(name));
-            let _ = fs::remove_file(paths.config_dir.join(name));
+    remove_pid_files();
+}
+
+fn kill_parent_pid(parent_pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = parent_pid {
+        if pid <= 1 || pid == std::process::id() {
+            return;
         }
+        let pid_t = pid as libc::pid_t;
+        unsafe {
+            if libc::kill(pid_t, 0) != 0 {
+                return;
+            }
+            let _ = libc::kill(pid_t, libc::SIGTERM);
+        }
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let alive = unsafe { libc::kill(pid_t, 0) == 0 };
+            if !alive {
+                return;
+            }
+        }
+        unsafe {
+            let _ = libc::kill(pid_t, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = parent_pid;
+}
+
+fn stop_service_and_parent(user_mode: bool, parent_pid: Option<u32>) {
+    #[cfg(target_os = "macos")]
+    {
+        let (_, domain) = macos_launchd_target(user_mode);
+        let _ = run_cmd_ok("launchctl", &["bootout", &format!("{domain}/com.cslite.agent")]);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if Path::new("/run/systemd/system").is_dir() && which("systemctl") {
+            if user_mode {
+                let _ = run_cmd_ok("systemctl", &["--user", "stop", "cslite-agent"]);
+            } else {
+                let _ = run_cmd_ok("systemctl", &["stop", "cslite-agent"]);
+            }
+        }
+        if Path::new("/etc/openwrt_release").exists() || which("ubus") {
+            let _ = run_cmd_ok("ubus", &["call", "service", "delete", r#"{"name":"cslite-agent"}"#]);
+        }
+    }
+
+    kill_parent_pid(parent_pid);
+}
+
+pub fn launch_self_uninstall(cfg: &Config) -> Result<(), String> {
+    let origin_exe = clean_current_exe()?;
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let tmp_bin = env::temp_dir().join(format!(
+        "cslite-agent-uninstall-{}-{secs}",
+        std::process::id()
+    ));
+
+    let copy_res = fs::copy(&origin_exe, &tmp_bin);
+    #[cfg(target_os = "linux")]
+    let copy_res = copy_res.or_else(|e| {
+        if Path::new("/proc/self/exe").exists() {
+            fs::copy("/proc/self/exe", &tmp_bin)
+        } else {
+            Err(e)
+        }
+    });
+    copy_res.map_err(|e| format!("copy {} -> {}: {e}", origin_exe.display(), tmp_bin.display()))?;
+    set_mode(&tmp_bin, 0o700);
+
+    let mut cmd = Command::new(&tmp_bin);
+    cmd.arg("self-uninstall")
+        .arg("--origin-exe")
+        .arg(&origin_exe)
+        .arg("--parent-pid")
+        .arg(std::process::id().to_string());
+    if !cfg.config_path.as_os_str().is_empty() {
+        cmd.arg("--config").arg(&cfg.config_path);
+    }
+    if cfg.user_mode {
+        cmd.arg("--user");
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
+    if let Err(e) = cmd.spawn() {
+        let _ = fs::remove_file(&tmp_bin);
+        return Err(format!("spawn {}: {e}", tmp_bin.display()));
+    }
+    Ok(())
+}
+
+pub fn run_self_uninstall(
+    origin_exe: Option<&Path>,
+    parent_pid: Option<u32>,
+    cfg: &Config,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+
+    // PHASE 1: Disable and delete service definitions first so service managers
+    // neither abort cleanup nor respawn the agent when stopped.
+    disable_and_remove_service_defs(cfg.user_mode);
+
+    // PHASE 2: Purge config, state, logs, origin binary, sibling symlink, and self.
+    let paths = paths_from_config(cfg);
+    purge_agent_files(&paths, origin_exe);
+
+    // PHASE 3: Stop the running service / parent process last.
+    stop_service_and_parent(cfg.user_mode, parent_pid);
+    Ok(())
+}
+
+pub fn uninstall_service(config_file: &str, user_mode: bool, purge: bool) -> Result<(), String> {
+    let paths = resolve_paths(config_file, user_mode);
+
+    #[cfg(target_os = "macos")]
+    {
+        let (plist_path, domain) = macos_launchd_target(user_mode);
+        let _ = fs::remove_file(&plist_path);
+        let _ = run_cmd_ok("launchctl", &["bootout", &format!("{domain}/com.cslite.agent")]);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let init_path = Path::new("/etc/init.d/cslite-agent");
+        if is_openwrt() && init_path.exists() {
+            let _ = run_cmd_ok("/etc/init.d/cslite-agent", &["disable"]);
+            let _ = run_cmd_ok("/etc/init.d/cslite-agent", &["stop"]);
+            let _ = fs::remove_file(init_path);
+        } else if Path::new("/run/systemd/system").is_dir() && which("systemctl") {
+            let unit_path = systemd_unit_path(user_mode);
+            if user_mode {
+                let _ = run_cmd_ok("systemctl", &["--user", "disable", "cslite-agent"]);
+                let _ = fs::remove_file(&unit_path);
+                let _ = run_cmd_ok("systemctl", &["--user", "daemon-reload"]);
+                let _ = run_cmd_ok("systemctl", &["--user", "stop", "cslite-agent"]);
+            } else {
+                let _ = run_cmd_ok("systemctl", &["disable", "cslite-agent"]);
+                let _ = fs::remove_file(&unit_path);
+                let _ = run_cmd_ok("systemctl", &["daemon-reload"]);
+                let _ = run_cmd_ok("systemctl", &["stop", "cslite-agent"]);
+            }
+        } else if is_openrc() {
+            let _ = run_cmd_ok("rc-update", &["del", "cslite-agent", "default"]);
+            let _ = run_cmd_ok("rc-service", &["cslite-agent", "stop"]);
+            let _ = fs::remove_file(init_path);
+        }
+    }
+
+    remove_pid_files();
+
+    if purge {
+        purge_agent_files(&paths, None);
     }
     println!("Uninstalled cslite-agent");
     Ok(())

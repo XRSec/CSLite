@@ -4,6 +4,7 @@ use crate::json::{push_json_str, JsonValue};
 
 pub const CODE_OK: i64 = 20000;
 pub const CODE_DEVICE_NOT_FOUND: i64 = 40010;
+pub const CODE_DEVICE_DELETED: i64 = 40014;
 pub const CODE_INTERNAL_ERROR: i64 = 50001;
 
 pub const STATUS_COMPLETED: &str = "completed";

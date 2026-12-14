@@ -1,3 +1,4 @@
+import type { Context } from 'hono';
 import {
   ErrorCode,
   UserRole,
@@ -6,9 +7,19 @@ import {
   type DeviceStatus,
 } from '../../../shared/types';
 import type { AppConfig } from '../config';
-import type { SqlDriver, SqlStatement } from '../db/driver';
+import type { SqlDriver, SqlParam, SqlStatement } from '../db/driver';
+import { authenticateApiKeyWithScope, type ApiKeyAuthResult, type AppEnv } from '../middleware/auth';
+import { generateId, sha256Hex } from './crypto';
 import { uniqueStrings } from './device-groups';
-import { parseJsonSafe } from './response';
+import { fail, parseJsonSafe } from './response';
+
+const TOMBSTONE_TTL_MS = 30 * 86_400_000;
+
+export interface DeviceTombstoneLookup {
+  deviceId?: string;
+  agentId?: string;
+  apiKeyHash?: string;
+}
 
 export interface DeviceRow {
   id: string;
@@ -114,9 +125,145 @@ export async function validateOwnedGroupIds(
   return { ok: true, groupIds: cleanIds };
 }
 
-export async function deleteDevicesByIds(driver: SqlDriver, ids: string[]): Promise<void> {
+export async function isDeviceDeletedTombstone(
+  driver: SqlDriver,
+  lookup: DeviceTombstoneLookup,
+  nowIso: string = new Date().toISOString(),
+): Promise<boolean> {
+  const clauses: string[] = [];
+  const params: SqlParam[] = [];
+
+  if (lookup.deviceId) {
+    clauses.push('device_id = ?');
+    params.push(lookup.deviceId);
+  }
+  if (lookup.agentId) {
+    clauses.push('agent_id = ?');
+    params.push(lookup.agentId);
+  }
+  if (lookup.apiKeyHash) {
+    clauses.push('api_key_hash = ?');
+    params.push(lookup.apiKeyHash);
+  }
+  if (clauses.length === 0) {
+    return false;
+  }
+
+  params.push(nowIso);
+  const row = await driver.get<{ id: string }>(
+    `SELECT id FROM device_deletion_tombstones WHERE (${clauses.join(' OR ')}) AND expires_at > ? LIMIT 1`,
+    params,
+  );
+  return Boolean(row);
+}
+
+export function deviceDeletedResponse(c: Context): Response {
+  return fail(c, ErrorCode.DEVICE_DELETED, 'Device deleted; uninstall agent', 404, {
+    uninstall: true,
+  });
+}
+
+export async function authenticateAgentRequest(
+  c: Context<AppEnv>,
+  rawApiKey: string,
+  nowIso: string,
+  checkTombstone = true,
+): Promise<{ ok: true; keyAuth: ApiKeyAuthResult } | { ok: false; response: Response }> {
+  const driver = c.get('driver');
+  const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
+  if (keyAuth) {
+    return { ok: true, keyAuth };
+  }
+  if (checkTombstone && rawApiKey) {
+    const apiKeyHash = await sha256Hex(rawApiKey);
+    if (await isDeviceDeletedTombstone(driver, { apiKeyHash }, nowIso)) {
+      return { ok: false, response: deviceDeletedResponse(c) };
+    }
+  }
+  return { ok: false, response: fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401) };
+}
+
+export async function failDeviceOrTombstone(
+  c: Context<AppEnv>,
+  driver: SqlDriver,
+  lookup: DeviceTombstoneLookup,
+  notFoundMessage: string,
+  nowIso: string,
+): Promise<Response> {
+  if (await isDeviceDeletedTombstone(driver, lookup, nowIso)) {
+    return deviceDeletedResponse(c);
+  }
+  return fail(c, ErrorCode.DEVICE_NOT_FOUND, notFoundMessage, 404);
+}
+
+export async function deleteDevicesByIds(
+  driver: SqlDriver,
+  ids: string[],
+  now: Date = new Date(),
+): Promise<void> {
+  const cleanIds = uniqueStrings(ids);
+  if (cleanIds.length === 0) return;
+
+  const placeholders = cleanIds.map(() => '?').join(', ');
+  const [deviceRows, agentRows, keyRows] = await Promise.all([
+    driver.all<{ id: string; agent_id: string | null }>(
+      `SELECT id, agent_id FROM devices WHERE id IN (${placeholders})`,
+      cleanIds,
+    ),
+    driver.all<{ id: string; device_id: string }>(
+      `SELECT id, device_id FROM agents WHERE device_id IN (${placeholders})`,
+      cleanIds,
+    ),
+    driver.all<{ device_id: string; key_hash: string }>(
+      `SELECT device_id, key_hash FROM api_keys WHERE device_id IN (${placeholders})`,
+      cleanIds,
+    ),
+  ]);
+
+  const agentsByDevice = new Map<string, Set<string>>();
+  for (const row of deviceRows) {
+    if (row.agent_id) {
+      const set = agentsByDevice.get(row.id) ?? new Set<string>();
+      set.add(row.agent_id);
+      agentsByDevice.set(row.id, set);
+    }
+  }
+  for (const row of agentRows) {
+    if (row.id) {
+      const set = agentsByDevice.get(row.device_id) ?? new Set<string>();
+      set.add(row.id);
+      agentsByDevice.set(row.device_id, set);
+    }
+  }
+
+  const keysByDevice = new Map<string, Set<string>>();
+  for (const row of keyRows) {
+    if (row.key_hash) {
+      const set = keysByDevice.get(row.device_id) ?? new Set<string>();
+      set.add(row.key_hash);
+      keysByDevice.set(row.device_id, set);
+    }
+  }
+
+  const deletedAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + TOMBSTONE_TTL_MS).toISOString();
   const stmts: SqlStatement[] = [];
-  for (const id of ids) {
+
+  for (const id of cleanIds) {
+    const agentIds = [...(agentsByDevice.get(id) ?? [])];
+    const keyHashes = [...(keysByDevice.get(id) ?? [])];
+    const agentList: Array<string | null> = agentIds.length > 0 ? agentIds : [null];
+    const keyList: Array<string | null> = keyHashes.length > 0 ? keyHashes : [null];
+
+    for (const agentId of agentList) {
+      for (const apiKeyHash of keyList) {
+        stmts.push({
+          sql: 'INSERT INTO device_deletion_tombstones (id, device_id, agent_id, api_key_hash, deleted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+          params: [generateId('tomb'), id, agentId, apiKeyHash, deletedAt, expiresAt],
+        });
+      }
+    }
+
     stmts.push({ sql: 'DELETE FROM api_keys WHERE device_id = ?', params: [id] });
     stmts.push({ sql: 'DELETE FROM agents WHERE device_id = ?', params: [id] });
     stmts.push({ sql: 'DELETE FROM device_logs WHERE device_id = ?', params: [id] });
@@ -125,6 +272,8 @@ export async function deleteDevicesByIds(driver: SqlDriver, ids: string[]): Prom
       sql: "DELETE FROM command_targets WHERE target_type = 'devices' AND target_id = ?",
       params: [id],
     });
+    stmts.push({ sql: 'DELETE FROM auth_codes WHERE device_id = ?', params: [id] });
+    stmts.push({ sql: 'DELETE FROM device_upgrade_skips WHERE device_id = ?', params: [id] });
     stmts.push({ sql: 'DELETE FROM devices WHERE id = ?', params: [id] });
   }
   await driver.batch(stmts);

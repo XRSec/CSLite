@@ -33,6 +33,7 @@ pub struct Config {
     pub explicit_poll: bool,
     pub explicit_heartbeat: bool,
     pub user_mode: bool,
+    pub no_self_uninstall: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -62,7 +63,7 @@ pub fn is_openwrt() -> bool {
         || (Path::new("/sbin/procd").exists() && !Path::new("/run/systemd/system").exists())
 }
 
-fn is_root_user() -> bool {
+pub fn is_root_user() -> bool {
     #[cfg(unix)]
     {
         unsafe { libc::geteuid() == 0 }
@@ -108,6 +109,15 @@ pub fn default_paths(user_mode: bool) -> Paths {
     }
 
     if !user_mode && is_root_user() {
+        #[cfg(target_os = "macos")]
+        return Paths {
+            config_dir: PathBuf::from("/Library/Application Support/cslite-agent"),
+            config_file: PathBuf::from("/Library/Application Support/cslite-agent/config.env"),
+            state_dir: PathBuf::from("/Library/Application Support/cslite-agent"),
+            state_file: PathBuf::from("/Library/Application Support/cslite-agent/state.env"),
+            log_file: PathBuf::from("/Library/Logs/cslite-agent.log"),
+        };
+        #[cfg(not(target_os = "macos"))]
         return Paths {
             config_dir: PathBuf::from("/etc/cslite-agent"),
             config_file: PathBuf::from("/etc/cslite-agent/config.env"),
@@ -189,6 +199,7 @@ pub fn load_config(ov: &CliOverrides) -> Result<Config, String> {
         explicit_poll: false,
         explicit_heartbeat: false,
         user_mode: ov.user_mode,
+        no_self_uninstall: false,
     };
 
     if paths.config_file.exists() {
@@ -350,6 +361,7 @@ fn apply_env(cfg: &mut Config) {
         "CSLITE_POLL_INTERVAL",
         "CSLITE_HEARTBEAT_INTERVAL",
         "CSLITE_LOG_LEVEL",
+        "CSLITE_NO_SELF_UNINSTALL",
     ] {
         if let Ok(val) = env::var(key) {
             let val = val.trim();
@@ -385,6 +397,12 @@ fn apply_kv(cfg: &mut Config, key: &str, val: &str) {
             }
         }
         "CSLITE_LOG_LEVEL" | "log_level" => cfg.log_level = normalize_log_level(val),
+        "CSLITE_NO_SELF_UNINSTALL" | "no_self_uninstall" => {
+            cfg.no_self_uninstall = matches!(
+                val.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
         _ => {}
     }
 }

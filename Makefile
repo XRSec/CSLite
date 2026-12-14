@@ -1,4 +1,4 @@
-.PHONY: all install build-web typecheck check-size dev dev-worker build-scf deploy-worker build-agent build-agent-all build-openwrt-ipk docker-build test clean
+.PHONY: all install build-web typecheck check-size dev dev-worker build-scf deploy-worker build-agent build-agent-all build-agent-macos build-openwrt-ipk docker-build test clean
 
 NODE ?= node
 NPM ?= npm
@@ -8,7 +8,7 @@ TSC := ./node_modules/.bin/tsc
 TSX := ./node_modules/.bin/tsx
 VITEST := ./node_modules/.bin/vitest
 
-AGENT_VERSION ?= $(shell tr -d '[:space:]' < agent/VERSION 2>/dev/null || echo v1.3.2)
+AGENT_VERSION ?= $(shell tr -d '[:space:]' < agent/VERSION 2>/dev/null || echo v1.3.3)
 IPK_VERSION := $(patsubst v%,%,$(AGENT_VERSION))
 OPENWRT_ARCH ?= x86_64
 AGENT_BIN ?=
@@ -52,6 +52,15 @@ build-agent-all:
 	cp agent-rs/target/aarch64-unknown-linux-musl/release/cslite-agent dist/agent/cslite-agent-linux-arm64
 	cd agent-rs && $(CARGO) build --release --target armv7-unknown-linux-musleabihf
 	cp agent-rs/target/armv7-unknown-linux-musleabihf/release/cslite-agent dist/agent/cslite-agent-linux-armv7
+
+build-agent-macos:
+	mkdir -p dist/release
+	cd agent-rs && $(CARGO) build --release --target aarch64-apple-darwin
+	cp agent-rs/target/aarch64-apple-darwin/release/cslite-agent dist/release/cslite-agent-darwin-arm64
+	codesign --force --sign - dist/release/cslite-agent-darwin-arm64
+	cd agent-rs && $(CARGO) build --release --target x86_64-apple-darwin
+	cp agent-rs/target/x86_64-apple-darwin/release/cslite-agent dist/release/cslite-agent-darwin-amd64
+	codesign --force --sign - dist/release/cslite-agent-darwin-amd64
 
 build-openwrt-ipk:
 	mkdir -p dist/openwrt

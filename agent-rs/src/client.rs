@@ -10,7 +10,7 @@ use crate::json::{parse_json, JsonValue};
 use crate::protocol::{
     decode_heartbeat, decode_poll_commands, decode_register, HeartbeatRequest, HeartbeatResponse,
     PollCommandsRequest, PollCommandsResponse, RegisterRequest, RegisterResponse, ResultRequest,
-    UpgradeStatusRequest, CODE_DEVICE_NOT_FOUND, CODE_INTERNAL_ERROR, CODE_OK,
+    UpgradeStatusRequest, CODE_DEVICE_DELETED, CODE_DEVICE_NOT_FOUND, CODE_INTERNAL_ERROR, CODE_OK,
 };
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -28,6 +28,10 @@ pub struct ApiError {
 impl ApiError {
     pub fn is_device_not_found(&self) -> bool {
         self.code == CODE_DEVICE_NOT_FOUND
+    }
+
+    pub fn is_device_deleted(&self) -> bool {
+        self.code == CODE_DEVICE_DELETED
     }
 
     pub fn is_retryable(&self) -> bool {

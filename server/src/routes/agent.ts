@@ -21,6 +21,7 @@ import {
 import { recordDeviceUpgradeStatus } from '../lib/auto-upgrade';
 import { maybeRunScheduledCleanup } from '../lib/cleanup';
 import { generateId } from '../lib/crypto';
+import { authenticateAgentRequest, failDeviceOrTombstone } from '../lib/device-helpers';
 import { DownloadLimiter } from '../lib/download-limiter';
 import { resolveActiveReleaseStore } from '../lib/oss-providers';
 import {
@@ -91,10 +92,9 @@ async function handlePollCommands(
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
 
-  const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
-  if (!keyAuth) {
-    return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
-  }
+  const auth = await authenticateAgentRequest(c, rawApiKey, nowIso);
+  if (!auth.ok) return auth.response;
+  const { keyAuth } = auth;
   const keyUser = keyAuth.user;
 
   if (!agentId) {
@@ -114,7 +114,7 @@ async function handlePollCommands(
     [agentId],
   );
   if (!agentRow) {
-    return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Agent or device not found', 404);
+    return failDeviceOrTombstone(c, driver, { agentId }, 'Agent or device not found', nowIso);
   }
   if (keyAuth.boundDeviceId && agentRow.device_id !== keyAuth.boundDeviceId) {
     return fail(c, ErrorCode.FORBIDDEN, 'API key is bound to a different device', 403);
@@ -223,10 +223,9 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const nowIso = new Date().toISOString();
 
     const rawApiKey = extractApiKey(c, body.api_key);
-    const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
-    if (!keyAuth) {
-      return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
-    }
+    const auth = await authenticateAgentRequest(c, rawApiKey, nowIso, false);
+    if (!auth.ok) return auth.response;
+    const { keyAuth } = auth;
     const keyUser = keyAuth.user;
 
     const runtimeCfg = await resolveRuntimeConfig(driver, config);
@@ -279,7 +278,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
         [requestedDeviceId],
       );
       if (!existingDevice) {
-        return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Pre-created device not found', 404);
+        return failDeviceOrTombstone(c, driver, { deviceId: requestedDeviceId }, 'Pre-created device not found', nowIso);
       }
       if (Number(existingDevice.owner_id) !== keyUser.id && keyUser.role !== UserRole.ADMIN) {
         return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
@@ -398,10 +397,9 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const nowIso = new Date().toISOString();
 
     const rawApiKey = extractApiKey(c, body.api_key);
-    const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
-    if (!keyAuth) {
-      return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
-    }
+    const auth = await authenticateAgentRequest(c, rawApiKey, nowIso);
+    if (!auth.ok) return auth.response;
+    const { keyAuth } = auth;
     const keyUser = keyAuth.user;
 
     const agentId = typeof body.agent_id === 'string' ? body.agent_id.trim() : '';
@@ -414,7 +412,8 @@ export function createAgentRoutes(): Hono<AppEnv> {
       [agentId],
     );
     if (!row) {
-      return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Agent or device not found', 404);
+      const requestedDeviceId = typeof body.device_id === 'string' ? body.device_id.trim() : '';
+      return failDeviceOrTombstone(c, driver, { agentId, deviceId: requestedDeviceId || undefined }, 'Agent or device not found', nowIso);
     }
     if (
       keyAuth.boundDeviceId &&
@@ -473,10 +472,9 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const nowIso = new Date().toISOString();
 
     const rawApiKey = extractApiKey(c, body.api_key);
-    const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
-    if (!keyAuth) {
-      return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
-    }
+    const auth = await authenticateAgentRequest(c, rawApiKey, nowIso);
+    if (!auth.ok) return auth.response;
+    const { keyAuth } = auth;
     const keyUser = keyAuth.user;
 
     const executionId = typeof body.execution_id === 'string' ? body.execution_id.trim() : '';
@@ -506,7 +504,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
       [deviceId],
     );
     if (!device) {
-      return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Device not found', 404);
+      return failDeviceOrTombstone(c, driver, { deviceId }, 'Device not found', nowIso);
     }
     if (keyAuth.boundDeviceId && device.id !== keyAuth.boundDeviceId) {
       return fail(c, ErrorCode.FORBIDDEN, 'API key is bound to a different device', 403);
@@ -590,10 +588,9 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const nowIso = new Date().toISOString();
 
     const rawApiKey = extractApiKey(c, body.api_key);
-    const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
-    if (!keyAuth) {
-      return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
-    }
+    const auth = await authenticateAgentRequest(c, rawApiKey, nowIso);
+    if (!auth.ok) return auth.response;
+    const { keyAuth } = auth;
     const keyUser = keyAuth.user;
 
     const agentId = typeof body.agent_id === 'string' ? body.agent_id.trim() : '';
@@ -627,7 +624,13 @@ export function createAgentRoutes(): Hono<AppEnv> {
           : null;
 
     if (!row) {
-      return fail(c, ErrorCode.DEVICE_NOT_FOUND, 'Agent or device not found', 404);
+      return failDeviceOrTombstone(
+        c,
+        driver,
+        { agentId: agentId || undefined, deviceId: requestedDeviceId || keyAuth.boundDeviceId || undefined },
+        'Agent or device not found',
+        nowIso,
+      );
     }
     if (keyAuth.boundDeviceId && row.id !== keyAuth.boundDeviceId) {
       return fail(c, ErrorCode.FORBIDDEN, 'API key is bound to a different device', 403);

@@ -106,6 +106,7 @@ export async function runLogRetentionCleanup(
     safeDays > 0 ? new Date(now.getTime() - safeDays * 86_400_000).toISOString() : nowIso;
 
   const sessRes = await driver.run('DELETE FROM sessions WHERE expires_at <= ?', [nowIso]);
+  await driver.run('DELETE FROM device_deletion_tombstones WHERE expires_at < ?', [nowIso]);
   const deleted = {
     execution_results: 0,
     executions: 0,

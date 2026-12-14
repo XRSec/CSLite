@@ -15,7 +15,9 @@ use crate::metrics::{detect_platform, MetricsCollector, PlatformInfo};
 use crate::protocol::{
     CommandTask, HeartbeatRequest, PollCommandsRequest, RegisterRequest, ResultRequest,
 };
-use crate::service::is_service_managed;
+use crate::service::{
+    clean_current_exe, is_service_managed, launch_self_uninstall, run_self_uninstall,
+};
 use crate::upgrader::{
     exec_replace_self, execute_self_upgrade, load_upgrade_request, upgrade_file_path,
     UPGRADE_HEALTH_WINDOW_SEC,
@@ -26,6 +28,7 @@ const FAST_POLL_INTERVAL_SEC: u64 = 1;
 const FAST_POLL_BURST_SEC: u64 = 15;
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
+static SELF_UNINSTALL_FLAG: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_sig(_sig: libc::c_int) {
     STOP_FLAG.store(true, Ordering::SeqCst);
@@ -53,6 +56,18 @@ pub fn reset_stop_flag() {
 
 pub fn request_stop() {
     STOP_FLAG.store(true, Ordering::SeqCst);
+}
+
+pub fn request_self_uninstall() {
+    SELF_UNINSTALL_FLAG.store(true, Ordering::SeqCst);
+}
+
+pub fn should_self_uninstall() -> bool {
+    SELF_UNINSTALL_FLAG.load(Ordering::SeqCst)
+}
+
+pub fn reset_self_uninstall_flag() {
+    SELF_UNINSTALL_FLAG.store(false, Ordering::SeqCst);
 }
 
 pub fn now_rfc3339() -> String {
@@ -259,12 +274,15 @@ impl AgentRuntime {
     pub fn ensure_registered_with_retry(&self) -> Result<(), String> {
         let mut backoff = 1u64;
         loop {
-            if should_stop() {
+            if should_stop() || should_self_uninstall() {
                 return Err("stopped".into());
             }
             match self.ensure_registered() {
                 Ok(()) => return Ok(()),
                 Err(e) => {
+                    if should_stop() || should_self_uninstall() {
+                        return Err(e);
+                    }
                     eprintln!("[cslite-agent] registration failed ({e}); retrying in {backoff}s");
                     sleep_interruptible(Duration::from_secs(backoff));
                     backoff = (backoff * 2).min(30);
@@ -308,7 +326,16 @@ impl AgentRuntime {
             version: self.version.clone(),
             device_id: prebound_device_id.to_string(),
         };
-        let resp = self.client.register(&req).map_err(|e| e.to_string())?;
+        let resp = match self.client.register(&req) {
+            Ok(r) => r,
+            Err(e) if e.is_device_deleted() => {
+                eprintln!("[cslite-agent] device deleted on server (40014); triggering self-uninstall");
+                request_self_uninstall();
+                request_stop();
+                return Err(e.to_string());
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         if resp.agent_id.is_empty() || resp.device_id.is_empty() {
             return Err("register response missing agent_id or device_id".into());
         }
@@ -350,12 +377,27 @@ impl AgentRuntime {
         };
         let resp = match self.client.heartbeat(&req) {
             Ok(r) => r,
+            Err(e) if e.is_device_deleted() => {
+                eprintln!("[cslite-agent] device deleted on server (40014); triggering self-uninstall");
+                request_self_uninstall();
+                request_stop();
+                return Err(e.to_string());
+            }
             Err(e) if e.is_device_not_found() => {
                 self.re_register(&agent_id)?;
                 (agent_id, device_id) = self.identity();
                 req.agent_id = agent_id;
                 req.device_id = device_id;
-                self.client.heartbeat(&req).map_err(|e2| e2.to_string())?
+                match self.client.heartbeat(&req) {
+                    Ok(r) => r,
+                    Err(e2) if e2.is_device_deleted() => {
+                        eprintln!("[cslite-agent] device deleted on server (40014); triggering self-uninstall");
+                        request_self_uninstall();
+                        request_stop();
+                        return Err(e2.to_string());
+                    }
+                    Err(e2) => return Err(e2.to_string()),
+                }
             }
             Err(e) => return Err(e.to_string()),
         };
@@ -413,6 +455,12 @@ impl AgentRuntime {
 
         let resp = match self.client.poll_commands_with_status(&req) {
             Ok(r) => r,
+            Err(e) if e.is_device_deleted() => {
+                eprintln!("[cslite-agent] device deleted on server (40014); triggering self-uninstall");
+                request_self_uninstall();
+                request_stop();
+                return Err(e.to_string());
+            }
             Err(e) if e.is_device_not_found() => {
                 self.re_register(&agent_id)?;
                 (agent_id, _) = self.identity();
@@ -420,9 +468,16 @@ impl AgentRuntime {
                 if include_metrics {
                     req.timestamp = now_rfc3339();
                 }
-                self.client
-                    .poll_commands_with_status(&req)
-                    .map_err(|e2| e2.to_string())?
+                match self.client.poll_commands_with_status(&req) {
+                    Ok(r) => r,
+                    Err(e2) if e2.is_device_deleted() => {
+                        eprintln!("[cslite-agent] device deleted on server (40014); triggering self-uninstall");
+                        request_self_uninstall();
+                        request_stop();
+                        return Err(e2.to_string());
+                    }
+                    Err(e2) => return Err(e2.to_string()),
+                }
             }
             Err(e) => return Err(e.to_string()),
         };
@@ -496,8 +551,40 @@ impl AgentRuntime {
         Ok(())
     }
 
+    fn handle_self_uninstall(&self) {
+        if self.cfg.no_self_uninstall {
+            eprintln!(
+                "[cslite-agent] device deleted on server (40014), but self-uninstall is disabled by CSLITE_NO_SELF_UNINSTALL"
+            );
+            return;
+        }
+        eprintln!("[cslite-agent] launching detached self-uninstall helper");
+        match launch_self_uninstall(&self.cfg) {
+            Ok(()) => {
+                reset_stop_flag();
+                sleep_interruptible(Duration::from_secs(15));
+            }
+            Err(e) => {
+                eprintln!(
+                    "[cslite-agent] failed to launch /tmp self-uninstall helper ({e}); running in-process fallback"
+                );
+                let origin_exe = clean_current_exe().ok();
+                if let Err(err) = run_self_uninstall(origin_exe.as_deref(), None, &self.cfg) {
+                    eprintln!("[cslite-agent] in-process self-uninstall failed: {err}");
+                }
+            }
+        }
+    }
+
     pub fn run(self: &Arc<Self>) -> Result<(), String> {
-        self.ensure_registered_with_retry()?;
+        reset_self_uninstall_flag();
+        if let Err(e) = self.ensure_registered_with_retry() {
+            if should_self_uninstall() {
+                self.handle_self_uninstall();
+                return Ok(());
+            }
+            return Err(e);
+        }
         if let Err(e) = self.send_heartbeat() {
             eprintln!("[cslite-agent] initial heartbeat failed: {e}");
         }
@@ -657,6 +744,9 @@ impl AgentRuntime {
         let _ = upg_handle.join();
         for w in workers {
             let _ = w.join();
+        }
+        if should_self_uninstall() {
+            self.handle_self_uninstall();
         }
         Ok(())
     }
