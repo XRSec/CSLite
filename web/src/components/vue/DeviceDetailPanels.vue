@@ -118,6 +118,10 @@ function exitText(code: number | undefined | null, status?: string): string {
   return `exit ${code}`;
 }
 
+function formatTermOutput(raw: string): string {
+  return stripAnsi(raw).replace(/\n+$/, '');
+}
+
 function copyOutput(text: string, msg = t('detail.copiedOut')) {
   void copyText(text, msg);
 }
@@ -331,12 +335,12 @@ function getDiff(idx: number) {
       </div>
       <div v-for="(e, idx) in activeTerm.entries" v-else :key="idx" class="te">
         <div class="te-hd">
-          <div class="row gxs wrap">
+          <div class="row gxs wrap te-cmd">
             <span class="prompt-sig mono">$</span>
             <code class="mono term-cmd">{{ e.commandText }}</code>
             <span v-if="e.shell !== 'auto'" class="tag">{{ e.shell }}</span>
           </div>
-          <div class="row gxs wrap">
+          <div class="row gxs wrap te-meta">
             <StatusBadge :status="e.status" />
             <span class="bdg" :class="exitCls(e.exitCode, e.status)">
               {{ exitText(e.exitCode, e.status) }}
@@ -361,7 +365,7 @@ function getDiff(idx: number) {
             />
           </div>
         </div>
-        <pre class="term-pre"><template v-if="stripAnsi(e.output)">{{ stripAnsi(e.output) }}</template><span v-else class="mut">{{ isTerminalExecStatus(e.status) ? t('detail.noOutput') : t('detail.waitAgent') }}</span></pre>
+        <pre class="term-pre"><template v-if="formatTermOutput(e.output)">{{ formatTermOutput(e.output) }}</template><span v-else class="mut">{{ isTerminalExecStatus(e.status) ? t('detail.noOutput') : t('detail.waitAgent') }}</span></pre>
       </div>
     </div>
 

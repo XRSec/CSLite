@@ -79,7 +79,9 @@ export function getPresets(plat: CanonicalPlatform): Array<[string, string, stri
         [t('detail.presetDisk'), 'df -h'],
         [t('detail.presetMem'), 'free -m 2>/dev/null || vm_stat 2>/dev/null || head -n 6 /proc/meminfo'],
         [t('detail.presetNet'), 'ss -tulnp 2>/dev/null || netstat -tuln 2>/dev/null || ip addr'],
-        [t('detail.presetOpenwrtSvc'), 'ls /etc/init.d 2>/dev/null || systemctl list-units --type=service --state=running | head -n 20'],
+        plat === 'openwrt'
+          ? [t('detail.presetOpenwrtSvc'), 'ls /etc/init.d 2>/dev/null || service']
+          : [t('detail.presetWinSvc'), 'systemctl list-units --type=service --state=running 2>/dev/null | head -n 20 || ls /etc/init.d 2>/dev/null'],
       ];
 }
 

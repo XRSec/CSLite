@@ -1974,4 +1974,79 @@ describe('Vue 3 components, composables, and router/api', () => {
       teardown();
     }
   });
+
+  it('DeviceDetailPanels terminal prevents flex-column entry clipping, trims trailing output newlines, and scopes presets by platform', async () => {
+    const baseDevice = {
+      id: 'dev_term_1',
+      owner_id: 1,
+      name: 'ubuntu-box',
+      hostname: '7659846a96a3',
+      platform: 'linux',
+      status: 'online' as const,
+      last_seen: '2026-12-19T04:53:00Z',
+    };
+    const commonProps = {
+      panel: 'terminal' as const,
+      device: baseDevice,
+      activeTermId: 't1',
+      termTheme: 'dracula' as const,
+      cmdHistory: [],
+      histIdx: -1,
+      termPinned: true,
+      lastUserScrollAt: 0,
+      diags: [],
+      recentLogs: [],
+      taskFilter: 'all' as const,
+      expandedLogIdx: null,
+      diffLogIdx: null,
+      termTabs: [
+        {
+          id: 't1',
+          title: '默认终端',
+          shell: 'auto',
+          timeout: 60,
+          running: false,
+          stopPoll: null,
+          entries: [
+            {
+              commandText: 'whoami',
+              shell: 'auto',
+              sentAt: '2026-12-19T04:52:58Z',
+              status: 'completed',
+              exitCode: 0,
+              output: 'root\n\n',
+              startedAt: '2026-12-19T04:52:58Z',
+              completedAt: '2026-12-19T04:52:58Z',
+            },
+            {
+              commandText: 'who',
+              shell: 'auto',
+              sentAt: '2026-12-19T04:52:51Z',
+              status: 'completed',
+              exitCode: 0,
+              output: '\n',
+              startedAt: '2026-12-19T04:52:51Z',
+              completedAt: '2026-12-19T04:52:51Z',
+            },
+          ],
+        },
+      ],
+    };
+
+    const linuxHtml = await renderComponent(DeviceDetailPanels, { ...commonProps, platKey: 'linux' });
+    expect(linuxHtml).toContain('class="row gxs wrap te-cmd"');
+    expect(linuxHtml).toContain('class="row gxs wrap te-meta"');
+    expect(linuxHtml).toMatch(/<pre class="term-pre">(?:<!--\[-->)?root(?:<!--\]-->)?<\/pre>/);
+    expect(linuxHtml).toContain('(无输出)');
+    expect(linuxHtml).toContain('系统服务');
+    expect(linuxHtml).not.toContain('OpenWrt 服务');
+
+    const openwrtHtml = await renderComponent(DeviceDetailPanels, { ...commonProps, platKey: 'openwrt' });
+    expect(openwrtHtml).toContain('OpenWrt 服务');
+
+    const stylesCss = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+    expect(stylesCss).toMatch(/\.te\{[^}]*flex-shrink:\s*0/);
+    expect(stylesCss).toMatch(/\.t-theme-light\{[^}]*--te-hd:#f4f3ef/);
+    expect(stylesCss).toContain('.t-scr .btn.bg{color:var(--te-mut)}');
+  });
 });
