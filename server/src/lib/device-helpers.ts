@@ -49,6 +49,31 @@ export function getOnlineThresholdMs(configOrHeartbeatSec: AppConfig | number): 
   return Math.max(hbSec * 3, 90) * 1000;
 }
 
+/**
+ * Computes stricter liveness threshold for immediate command dispatch (`fail_if_offline`).
+ * Polling agents refresh `last_seen` at least every 15s + pollInterval, so capping below the
+ * 180s fleet-offline window detects dead/reclaimed nodes ~3x faster without false positives.
+ */
+export function getDispatchLivenessMs(heartbeatIntervalSec: number, pollIntervalSec: number): number {
+  const onlineMs = getOnlineThresholdMs(heartbeatIntervalSec);
+  const pollBasedMs = Math.max(pollIntervalSec * 3 + 25, 60) * 1000;
+  return Math.min(onlineMs, pollBasedMs);
+}
+
+export function extractAgentApiKey(c: Context, bodyKey?: unknown): string {
+  const headerKey = c.req.header('x-api-key')?.trim();
+  if (headerKey) return headerKey;
+  const auth = c.req.header('authorization')?.trim();
+  if (auth?.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim();
+  }
+  if (typeof bodyKey === 'string' && bodyKey.trim()) {
+    return bodyKey.trim();
+  }
+  const queryKey = c.req.query('api_key')?.trim();
+  return queryKey || '';
+}
+
 export function isDeviceOnline(
   lastSeen: string | null | undefined,
   nowMs: number,

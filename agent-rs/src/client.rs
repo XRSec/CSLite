@@ -492,7 +492,14 @@ impl Client {
         &self,
         req: &PollCommandsRequest,
     ) -> Result<PollCommandsResponse, ApiError> {
-        let data = self.do_json("POST", "/agent/commands", Some(&req.to_json()))?;
+        let read_timeout = Duration::from_millis(req.wait_ms.saturating_add(15_000))
+            .max(Duration::from_secs(30));
+        let data = self.do_json_with_timeout(
+            "POST",
+            "/agent/commands",
+            Some(&req.to_json()),
+            read_timeout,
+        )?;
         Ok(decode_poll_commands(&data))
     }
 
@@ -526,6 +533,16 @@ impl Client {
     }
 
     fn do_json(&self, method: &str, path: &str, body: Option<&str>) -> Result<JsonValue, ApiError> {
+        self.do_json_with_timeout(method, path, body, Duration::from_secs(30))
+    }
+
+    fn do_json_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        read_timeout: Duration,
+    ) -> Result<JsonValue, ApiError> {
         let url = format!("{}{}", self.base_url, path);
         let mut hdrs = vec![
             ("X-API-Key", self.api_key.as_str()),
@@ -545,7 +562,7 @@ impl Client {
             &hdrs,
             body.map(|b| b.as_bytes()),
             Duration::from_secs(10),
-            Duration::from_secs(30),
+            read_timeout,
         )
         .map_err(|msg| ApiError {
             http_status: 0,

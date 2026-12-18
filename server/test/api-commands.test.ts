@@ -426,4 +426,195 @@ describe("Cslite API — Commands, Schedules & Logs", () => {
     ]);
   });
 
+  it('reaps timed-out queued commands, enforces fail_if_offline, and supports wait_ms long-polling', async () => {
+    const { app, driver } = await setupTestApp();
+
+    const adminToken = (
+      await reqJson<{ session_token: string }>(app, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'admin' }),
+      })
+    ).body.data.session_token;
+
+    const apiKey = (
+      await reqJson<{ api_key: string }>(app, '/api/auth/key', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'lp-key' }),
+      })
+    ).body.data.api_key;
+
+    const regOnline = (
+      await reqJson<{ agent_id: string; device_id: string }>(app, '/api/agent/register', {
+        method: 'POST',
+        headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'node-online', platform: 'linux', version: '4.0.0' }),
+      })
+    ).body.data;
+
+    const regOffline = (
+      await reqJson<{ agent_id: string; device_id: string }>(app, '/api/agent/register', {
+        method: 'POST',
+        headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'node-offline', platform: 'linux', version: '4.0.0' }),
+      })
+    ).body.data;
+
+    // Backdate node-offline last_seen by 5 minutes so it is offline
+    const staleIso = new Date(Date.now() - 300_000).toISOString();
+    await driver.run("UPDATE devices SET last_seen = ?, status = 'offline' WHERE id = ?", [
+      staleIso,
+      regOffline.device_id,
+    ]);
+
+    // 1. fail_if_offline rejects all-offline targets immediately with 409 / 40011
+    const offlineReject = await reqJson<{ offline_device_ids: string[] }>(app, '/api/commands', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'offline-fast-fail',
+        type: 'immediate',
+        content: 'uptime',
+        target_type: 'devices',
+        target_ids: [regOffline.device_id],
+        fail_if_offline: true,
+      }),
+    });
+    expect(offlineReject.res.status).toBe(409);
+    expect(offlineReject.body.code).toBe(40011);
+    expect(offlineReject.body.data.offline_device_ids).toEqual([regOffline.device_id]);
+
+    // 2. Queued command expires via timeout_at and is reaped cleanly
+    const queuedCmd = (
+      await reqJson<{ id: string }>(app, '/api/commands', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'queued-expiry',
+          type: 'immediate',
+          content: 'echo never-claimed',
+          target_type: 'devices',
+          target_ids: [regOffline.device_id],
+          timeout: 15,
+          queue_timeout: 5,
+          fail_if_offline: false,
+        }),
+      })
+    ).body.data;
+
+    // Backdate execution_results.timeout_at to the past so reaper fires deterministically
+    const pastIso = new Date(Date.now() - 5_000).toISOString();
+    await driver.run('UPDATE execution_results SET timeout_at = ? WHERE command_id = ?', [
+      pastIso,
+      queuedCmd.id,
+    ]);
+
+    const reapedDetail = await reqJson<{
+      status: string;
+      execution_history: Array<{
+        status: string;
+        device_results: Array<{ status: string; output: string }>;
+      }>;
+    }>(app, `/api/commands/${queuedCmd.id}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(reapedDetail.res.status).toBe(200);
+    expect(reapedDetail.body.data.status).toBe('failed');
+    expect(reapedDetail.body.data.execution_history[0]?.status).toBe('timeout');
+    expect(reapedDetail.body.data.execution_history[0]?.device_results[0]?.status).toBe('timeout');
+    expect(reapedDetail.body.data.execution_history[0]?.device_results[0]?.output).toContain(
+      'timed out while queued',
+    );
+
+    // 3. Partial offline with fail_if_offline marks offline device failed and queues online device
+    const partialCmd = (
+      await reqJson<{ id: string }>(app, '/api/commands', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'partial-offline',
+          type: 'immediate',
+          content: 'hostname',
+          target_type: 'devices',
+          target_ids: [regOnline.device_id, regOffline.device_id],
+          fail_if_offline: true,
+        }),
+      })
+    ).body.data;
+    const partialDetail = (
+      await reqJson<{
+        execution_history: Array<{ device_results: Array<{ device_id: string; status: string }> }>;
+      }>(app, `/api/commands/${partialCmd.id}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })
+    ).body.data;
+    const byDev = new Map(
+      partialDetail.execution_history[0]!.device_results.map((r) => [r.device_id, r.status]),
+    );
+    expect(byDev.get(regOnline.device_id)).toBe('queued');
+    expect(byDev.get(regOffline.device_id)).toBe('failed');
+    // Cancel partialCmd so queue is empty for long-poll test
+    await reqJson(app, `/api/commands/${partialCmd.id}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel' }),
+    });
+
+    // 4. End-to-end agent long-poll + client POST ?wait_ms= completes in a single round-trip
+    const agentLongPollPromise = reqJson<{
+      commands: Array<{ result_id: string; execution_id: string; command_id: string }>;
+      long_poll_ms?: number;
+    }>(app, '/api/agent/commands', {
+      method: 'POST',
+      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent_id: regOnline.agent_id, limit: 4, wait_ms: 4000 }),
+    });
+
+    // Give agent poll a moment to park on waitForDeviceWake, then dispatch with client wait_ms
+    await new Promise((r) => setTimeout(r, 40));
+    const t0 = Date.now();
+    const clientWaitPromise = reqJson<{
+      id: string;
+      status: string;
+      execution_history: Array<{ device_results: Array<{ output: string; exit_code: number }> }>;
+    }>(app, '/api/commands?wait_ms=4000', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'instant-long-poll',
+        type: 'immediate',
+        content: 'echo fast',
+        target_type: 'devices',
+        target_ids: [regOnline.device_id],
+        fail_if_offline: true,
+      }),
+    });
+
+    const polled = await agentLongPollPromise;
+    expect(polled.res.status).toBe(200);
+    expect(polled.body.data.long_poll_ms).toBeGreaterThan(0);
+    expect(polled.body.data.commands).toHaveLength(1);
+    const task = polled.body.data.commands[0]!;
+
+    await reqJson(app, '/api/agent/result', {
+      method: 'POST',
+      headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        result_id: task.result_id,
+        execution_id: task.execution_id,
+        device_id: regOnline.device_id,
+        status: 'completed',
+        exit_code: 0,
+        output: 'fast\n',
+      }),
+    });
+
+    const clientResp = await clientWaitPromise;
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(clientResp.res.status).toBe(201);
+    expect(clientResp.body.data.status).toBe('completed');
+    expect(clientResp.body.data.execution_history[0]?.device_results[0]?.output).toBe('fast\n');
+  });
+
 });

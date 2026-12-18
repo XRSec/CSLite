@@ -343,6 +343,8 @@ export interface CreateCommandRequest {
   target_type: TargetType;
   target_ids: string[];
   timeout?: number;
+  queue_timeout?: number;
+  fail_if_offline?: boolean;
   shell?: string;
   retry_policy?: RetryPolicy;
   env_vars?: Record<string, string>;
@@ -473,6 +475,7 @@ export interface AgentPollCommandsRequest {
   agent_id: string;
   api_key?: string;
   limit?: number;
+  wait_ms?: number;
   metrics?: DeviceMetrics;
   ip_address?: string;
   version?: string;
@@ -485,6 +488,7 @@ export interface AgentPollCommandsResponse {
   commands: CommandTask[];
   poll_interval?: number;
   next_heartbeat?: number;
+  long_poll_ms?: number;
 }
 
 export interface AgentResultRequest {

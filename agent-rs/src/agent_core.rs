@@ -25,7 +25,9 @@ use crate::upgrader::{
 
 const MAX_WORKERS: usize = 4;
 const FAST_POLL_INTERVAL_SEC: u64 = 1;
-const FAST_POLL_BURST_SEC: u64 = 15;
+const FAST_POLL_BURST_SEC: u64 = 120;
+const DEFAULT_LONG_POLL_MS: u64 = 20_000;
+const LONG_POLL_RECONNECT_DELAY_MS: u64 = 150;
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
 static SELF_UNINSTALL_FLAG: AtomicBool = AtomicBool::new(false);
@@ -108,6 +110,8 @@ struct SharedState {
     device_id: String,
     poll_interval: u64,
     heartbeat_interval: u64,
+    long_poll_probed: bool,
+    long_poll_ms: u64,
     in_flight: HashSet<String>,
     fast_poll_until: Option<Instant>,
 }
@@ -150,6 +154,8 @@ impl AgentRuntime {
                 device_id: String::new(),
                 poll_interval,
                 heartbeat_interval,
+                long_poll_probed: false,
+                long_poll_ms: 0,
                 in_flight: HashSet::new(),
                 fast_poll_until: None,
             }),
@@ -212,8 +218,30 @@ impl AgentRuntime {
         g.fast_poll_until = Some(Instant::now() + Duration::from_secs(FAST_POLL_BURST_SEC));
     }
 
+    fn set_long_poll_ms(&self, ms: u64) {
+        let mut g = self.shared.lock().unwrap();
+        g.long_poll_probed = true;
+        g.long_poll_ms = ms.min(25_000);
+    }
+
+    fn desired_long_poll_ms(&self) -> u64 {
+        let g = self.shared.lock().unwrap();
+        if !g.long_poll_probed {
+            DEFAULT_LONG_POLL_MS
+        } else {
+            g.long_poll_ms
+        }
+    }
+
+    fn long_poll_ms(&self) -> u64 {
+        self.shared.lock().unwrap().long_poll_ms
+    }
+
     fn next_poll_delay(&self) -> Duration {
         let g = self.shared.lock().unwrap();
+        if g.long_poll_ms > 0 {
+            return Duration::from_millis(LONG_POLL_RECONNECT_DELAY_MS);
+        }
         let base = g.poll_interval.max(1);
         let fast = g.fast_poll_until.is_some_and(|t| Instant::now() < t);
         if fast && base > FAST_POLL_INTERVAL_SEC {
@@ -407,7 +435,7 @@ impl AgentRuntime {
         Ok(())
     }
 
-    fn poll_with_recovery(&self, limit: usize) -> Result<Vec<CommandTask>, String> {
+    fn poll_with_recovery(&self, limit: usize, allow_long_poll: bool) -> Result<Vec<CommandTask>, String> {
         let (hb_sec, _) = self.intervals();
         let now_sec = unix_epoch_secs();
         let last_sync = self.last_metrics_sync_sec.load(Ordering::SeqCst);
@@ -422,10 +450,26 @@ impl AgentRuntime {
             None
         };
 
+        let wait_ms = if allow_long_poll && !include_metrics {
+            let max_lp = self.desired_long_poll_ms();
+            if max_lp > 0 {
+                let remain_hb_ms = hb_sec
+                    .saturating_sub(unix_epoch_secs().saturating_sub(last_sync))
+                    .max(1)
+                    .saturating_mul(1000);
+                max_lp.min(remain_hb_ms)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+
         let (mut agent_id, _) = self.identity();
         let mut req = PollCommandsRequest {
             agent_id: agent_id.clone(),
             limit,
+            wait_ms,
             metrics: if include_metrics {
                 Some(self.collector.lock().unwrap().collect())
             } else {
@@ -487,6 +531,7 @@ impl AgentRuntime {
                 .store(unix_epoch_secs(), Ordering::SeqCst);
         }
         self.apply_server_intervals(resp.next_heartbeat, resp.poll_interval);
+        self.set_long_poll_ms(resp.long_poll_ms);
         Ok(resp.commands)
     }
 
@@ -524,7 +569,7 @@ impl AgentRuntime {
     pub fn run_once(self: &Arc<Self>) -> Result<(), String> {
         self.ensure_registered()?;
         self.send_heartbeat()?;
-        let tasks = self.poll_with_recovery(MAX_WORKERS)?;
+        let tasks = self.poll_with_recovery(MAX_WORKERS, false)?;
         let mut handles = Vec::new();
         let mut seen = HashSet::new();
         for task in tasks {
@@ -711,8 +756,11 @@ impl AgentRuntime {
             if slots == 0 {
                 continue;
             }
-            match self.poll_with_recovery(slots) {
+            match self.poll_with_recovery(slots, true) {
                 Ok(tasks) => {
+                    if !tasks.is_empty() {
+                        self.trigger_fast_poll();
+                    }
                     let mut seen = HashSet::new();
                     for task in tasks {
                         let key = if !task.result_id.is_empty() {
@@ -734,6 +782,9 @@ impl AgentRuntime {
                 Err(e) => {
                     if !should_stop() {
                         eprintln!("[cslite-agent] poll commands failed: {e}");
+                        if self.long_poll_ms() > 0 {
+                            sleep_interruptible(Duration::from_secs(2));
+                        }
                     }
                 }
             }

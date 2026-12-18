@@ -66,6 +66,7 @@ pub struct HeartbeatResponse {
 pub struct PollCommandsRequest {
     pub agent_id: String,
     pub limit: usize,
+    pub wait_ms: u64,
     pub metrics: Option<DeviceMetrics>,
     pub version: String,
     pub os_version: String,
@@ -89,6 +90,7 @@ pub struct PollCommandsResponse {
     pub commands: Vec<CommandTask>,
     pub poll_interval: u64,
     pub next_heartbeat: u64,
+    pub long_poll_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +234,9 @@ impl PollCommandsRequest {
         if self.limit > 0 {
             push_kv_u64(&mut out, &mut f, "limit", self.limit as u64);
         }
+        if self.wait_ms > 0 {
+            push_kv_u64(&mut out, &mut f, "wait_ms", self.wait_ms);
+        }
         if let Some(m) = &self.metrics {
             push_metrics(&mut out, &mut f, m);
         }
@@ -328,5 +333,38 @@ pub fn decode_poll_commands(data: &JsonValue) -> PollCommandsResponse {
         commands,
         poll_interval: data.get("poll_interval").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
         next_heartbeat: data.get("next_heartbeat").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+        long_poll_ms: data.get("long_poll_ms").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::parse_json;
+
+    #[test]
+    fn poll_request_serializes_wait_ms_only_when_nonzero() {
+        let mut req = PollCommandsRequest {
+            agent_id: "agent_1".into(),
+            limit: 4,
+            wait_ms: 0,
+            metrics: None,
+            version: String::new(),
+            os_version: String::new(),
+            hostname: String::new(),
+            timestamp: String::new(),
+        };
+        assert!(!req.to_json().contains("wait_ms"));
+        req.wait_ms = 20_000;
+        assert!(req.to_json().contains("\"wait_ms\":20000"));
+    }
+
+    #[test]
+    fn decode_poll_commands_reads_long_poll_ms() {
+        let val = parse_json(r#"{"commands":[],"poll_interval":5,"next_heartbeat":60,"long_poll_ms":20000}"#).unwrap();
+        let resp = decode_poll_commands(&val);
+        assert_eq!(resp.poll_interval, 5);
+        assert_eq!(resp.next_heartbeat, 60);
+        assert_eq!(resp.long_poll_ms, 20_000);
     }
 }

@@ -1,4 +1,6 @@
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -433,6 +435,191 @@ describe('cslite-mcp', () => {
       else process.env.CSLITE_SERVER = prevSrv;
       if (prevKey === undefined) delete process.env.CSLITE_API_KEY;
       else process.env.CSLITE_API_KEY = prevKey;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('transfers files atomically with cslite_push_file / cslite_pull_file and cslite-remote.sh', async () => {
+    const { app, deviceId, agentId, deviceApiKey, mgmtApiKey, appFetch } = await setupServerWithKeys();
+
+    // Start a real in-process fake agent loop that executes commands with /bin/sh
+    let stopAgent = false;
+    const runAgentLoop = async () => {
+      while (!stopAgent) {
+        const pollRes = await app.request('/api/agent/commands', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-API-Key': deviceApiKey },
+          body: JSON.stringify({ agent_id: agentId, limit: 4, wait_ms: 500 }),
+        });
+        const pollBody = (await pollRes.json()) as {
+          data?: { commands?: Array<{ result_id: string; execution_id: string; content: string }> };
+        };
+        for (const task of pollBody.data?.commands ?? []) {
+          const proc = spawnSync('/bin/sh', ['-c', task.content], {
+            encoding: 'utf8',
+            maxBuffer: 1024 * 1024,
+          });
+          await app.request('/api/agent/result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-API-Key': deviceApiKey },
+            body: JSON.stringify({
+              result_id: task.result_id,
+              execution_id: task.execution_id,
+              device_id: deviceId,
+              status: proc.status === 0 ? 'completed' : 'failed',
+              exit_code: proc.status ?? 1,
+              output: `${proc.stdout || ''}${proc.stderr || ''}`,
+            }),
+          });
+        }
+      }
+    };
+    const agentLoopPromise = runAgentLoop();
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cslite-xfer-'));
+    const remoteTarget = path.join(tmpDir, 'remote-sub', 'hello.txt');
+    const localSrc = path.join(tmpDir, 'local-src.txt');
+    const localDst = path.join(tmpDir, 'local-dst.txt');
+    const payloadText = 'Hello CSLite File Transfer!\nLine 2: 中文校验 12345\n';
+    fs.writeFileSync(localSrc, payloadText, 'utf8');
+
+    // Spin up ephemeral HTTP server wrapping Hono app to test cslite-remote.sh end-to-end
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === 'string') headers.set(k, v);
+      }
+      const honoRes = await app.request(req.url || '/', {
+        method: req.method,
+        headers,
+        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
+      });
+      res.statusCode = honoRes.status;
+      honoRes.headers.forEach((v, k) => res.setHeader(k, v));
+      res.end(Buffer.from(await honoRes.arrayBuffer()));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. MCP cslite_push_file & cslite_pull_file (content mode, portable Web-Standards)
+      const client = new CsliteClient({ baseUrl: 'https://cslite.test', apiKey: mgmtApiKey, fetchFn: appFetch });
+      const mcp = createMcpServer(client);
+
+      const pushRes = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'tools/call',
+        params: {
+          name: 'cslite_push_file',
+          arguments: {
+            device_id: deviceId,
+            remote_path: remoteTarget,
+            content: payloadText,
+            mode: '0644',
+          },
+        },
+      });
+      expect((pushRes?.result as { isError: boolean }).isError).toBe(false);
+      expect(fs.readFileSync(remoteTarget, 'utf8')).toBe(payloadText);
+
+      const pullRes = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 22,
+        method: 'tools/call',
+        params: {
+          name: 'cslite_pull_file',
+          arguments: {
+            device_id: deviceId,
+            remote_path: remoteTarget,
+          },
+        },
+      });
+      expect((pullRes?.result as { isError: boolean }).isError).toBe(false);
+      const pulled = JSON.parse(
+        (pullRes?.result as { content: Array<{ text: string }> }).content[0]!.text,
+      ) as { content: string; sha256: string; chunks: number };
+      expect(pulled.content).toBe(payloadText);
+      expect(pulled.chunks).toBe(1);
+
+      // Remote HTTP MCP rejects local_path cleanly
+      const remoteLocalPathErr = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 23,
+        method: 'tools/call',
+        params: {
+          name: 'cslite_push_file',
+          arguments: { device_id: deviceId, remote_path: remoteTarget, local_path: localSrc },
+        },
+      });
+      expect((remoteLocalPathErr?.result as { isError: boolean }).isError).toBe(true);
+
+      // 2. Test cslite-remote.sh (Node keep-alive fast path): run stdin + --output-only + push + pull
+      const scriptPath = path.resolve(__dirname, '../../skills/cslite-remote/scripts/cslite-remote.sh');
+      const env = { ...process.env, CSLITE_URL: baseUrl, CSLITE_API_KEY: mgmtApiKey };
+
+      const runShAsync = (
+        args: string[],
+        opts: { env?: NodeJS.ProcessEnv; input?: string } = {},
+      ): Promise<string> =>
+        new Promise((resolve, reject) => {
+          const child = spawn('/bin/sh', [scriptPath, ...args], {
+            env: opts.env ?? env,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', (d) => (stdout += String(d)));
+          child.stderr.on('data', (d) => (stderr += String(d)));
+          child.on('error', reject);
+          child.on('close', (code) => {
+            if (code === 0) resolve(stdout);
+            else reject(new Error(`sh exited ${code}: ${stderr || stdout}`));
+          });
+          if (opts.input !== undefined) child.stdin.write(opts.input);
+          child.stdin.end();
+        });
+
+      const stdinOut = await runShAsync(['run', deviceId, '-', '--timeout', '15', '-o'], {
+        input: "printf 'quoted $HOME ok\\n'\n",
+      });
+      expect(stdinOut).toBe('quoted $HOME ok\n');
+
+      const remoteCliTarget = path.join(tmpDir, 'cli-pushed.txt');
+      const pushCliOut = await runShAsync([
+        'push',
+        deviceId,
+        localSrc,
+        remoteCliTarget,
+        '--mode',
+        '0644',
+      ]);
+      expect(JSON.parse(pushCliOut).ok).toBe(true);
+      expect(fs.readFileSync(remoteCliTarget, 'utf8')).toBe(payloadText);
+
+      const pullCliOut = await runShAsync(['pull', deviceId, remoteCliTarget, localDst]);
+      expect(JSON.parse(pullCliOut).ok).toBe(true);
+      expect(fs.readFileSync(localDst, 'utf8')).toBe(payloadText);
+
+      // 3. Test POSIX sh + curl fallback (CSLITE_FORCE_SH=1)
+      const shFallbackOut = await runShAsync(
+        ['run', deviceId, 'echo posix-ok', '--timeout', '15'],
+        { env: { ...env, CSLITE_FORCE_SH: '1' } },
+      );
+      const parsedFallback = JSON.parse(shFallbackOut) as {
+        data: { status: string; execution_history: Array<{ device_results: Array<{ output: string }> }> };
+      };
+      expect(parsedFallback.data.status).toBe('completed');
+      expect(parsedFallback.data.execution_history[0]?.device_results[0]?.output).toContain('posix-ok');
+    } finally {
+      stopAgent = true;
+      await agentLoopPromise;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

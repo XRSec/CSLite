@@ -1,10 +1,19 @@
 #!/bin/sh
 # Purpose: Self-contained POSIX shell client for CSLite Remote Control (no-MCP fallback).
-# Context: Bundled with skills/cslite-remote so agents can operate CSLite without cloning the repo or installing MCP.
-# Usage: cslite-remote.sh <check|devices|device|run|cmd|cancel|logs|mcp-info> [options]
-# Requires: POSIX sh, curl (python3/node optional for pretty JSON; awk fallback included).
+# Context: Auto-delegates to sibling cslite-remote.mjs when Node >= 18 is available (keep-alive,
+#          wall-clock deadlines, long-polling, retries, push/pull); includes full POSIX sh + curl fallback.
+# Usage: cslite-remote.sh <check|devices|device|run|cmd|cancel|push|pull|logs|mcp-info> [options]
+# Requires: Node >= 18 (fast path) OR POSIX sh + curl.
 
 set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ "${CSLITE_FORCE_SH:-0}" != "1" ] && [ -f "$SCRIPT_DIR/cslite-remote.mjs" ] && command -v node >/dev/null 2>&1; then
+	_node_major="$(node -p 'parseInt(process.versions.node.split(".")[0],10)' 2>/dev/null || echo 0)"
+	if [ "${_node_major:-0}" -ge 18 ]; then
+		exec node "$SCRIPT_DIR/cslite-remote.mjs" "$@"
+	fi
+fi
 
 DEFAULT_CFG="${CSLITE_REMOTE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/cslite/remote.env}"
 CSLITE_URL_VAL="${CSLITE_URL:-${CSLITE_SERVER:-}}"
@@ -18,9 +27,12 @@ Subcommands:
   check                              Verify credentials and API connectivity
   devices [--status online|offline] [--search kw] [--group grp] [--page N] [--per-page N]
   device <device_id>                 Get device details and latest metrics
-  run <dev_id[,dev_id2]> <cmd> [--timeout SEC] [--name NAME] [--shell SH] [--no-wait] [--wait-timeout SEC]
-  cmd <command_id>                   Get command status and execution outputs
+  run <dev_id[,dev_id2]> <cmd|-> [--timeout SEC] [--queue-timeout SEC] [--name NAME] [--shell SH]
+                                     [--no-wait] [--wait-timeout SEC] [--allow-offline] [--output-only|-o]
+  cmd <command_id> [--wait-ms MS]    Get command status and execution outputs
   cancel <command_id> [cancel|pause|resume]
+  push <dev_id> <local_path> <remote_path> [--mode OCTAL] [--timeout SEC] [--allow-offline]
+  pull <dev_id> <remote_path> <local_path> [--max-bytes N] [--timeout SEC] [--allow-offline]
   logs [device|command|user] [device_id] [--level info|warn|error] [--page N] [--per-page N]
   mcp-info                           Probe /.well-known/mcp.json on CSLITE_URL
 
@@ -48,15 +60,9 @@ load_credentials() {
 				export\ *) _line="${_line#export }" ;;
 			esac
 			case "$_line" in
-				CSLITE_URL=*)
-					[ -z "$CSLITE_URL_VAL" ] && CSLITE_URL_VAL="$(trim_quotes "${_line#CSLITE_URL=}")"
-					;;
-				CSLITE_SERVER=*)
-					[ -z "$CSLITE_URL_VAL" ] && CSLITE_URL_VAL="$(trim_quotes "${_line#CSLITE_SERVER=}")"
-					;;
-				CSLITE_API_KEY=*)
-					[ -z "$CSLITE_KEY_VAL" ] && CSLITE_KEY_VAL="$(trim_quotes "${_line#CSLITE_API_KEY=}")"
-					;;
+				CSLITE_URL=*) [ -z "$CSLITE_URL_VAL" ] && CSLITE_URL_VAL="$(trim_quotes "${_line#CSLITE_URL=}")" ;;
+				CSLITE_SERVER=*) [ -z "$CSLITE_URL_VAL" ] && CSLITE_URL_VAL="$(trim_quotes "${_line#CSLITE_SERVER=}")" ;;
+				CSLITE_API_KEY=*) [ -z "$CSLITE_KEY_VAL" ] && CSLITE_KEY_VAL="$(trim_quotes "${_line#CSLITE_API_KEY=}")" ;;
 			esac
 		done <"$DEFAULT_CFG"
 	fi
@@ -80,39 +86,50 @@ rm_native() {
 			/bin/rm -f -- "$_p"
 		elif [ -x /usr/bin/rm ]; then
 			/usr/bin/rm -f -- "$_p"
-		elif [ -x /usr/bin/unlink ]; then
-			/usr/bin/unlink "$_p" 2>/dev/null || true
-		elif [ -x /bin/unlink ]; then
-			/bin/unlink "$_p" 2>/dev/null || true
 		else
 			command rm -f -- "$_p"
 		fi
 	done
 }
 
+need_val() {
+	[ "$2" -ge 2 ] || { echo "Error: $1 requires a value" >&2; exit 2; }
+}
+
 api_request() {
 	_method="$1"
 	_path="$2"
 	_body="${3:-}"
+	_max_time="${4:-25}"
 	_tmp_body="$(mktemp "${TMPDIR:-/tmp}/cslite-resp.XXXXXX")"
-	trap 'rm_native "$_tmp_body"' EXIT INT TERM
+	_tmp_req=""
+	trap 'rm_native "$_tmp_body" "$_tmp_req"' EXIT INT TERM
 
-	# Pass X-API-Key via curl config stdin (-K -) so secrets never hit disk or `ps` args.
+	_retry_args=""
+	if [ "$_method" = "GET" ] || [ "$_method" = "PUT" ]; then
+		_retry_args="--retry 2 --retry-delay 1"
+	fi
+
+	_http_code="000"
 	if [ -n "$_body" ]; then
+		_tmp_req="$(mktemp "${TMPDIR:-/tmp}/cslite-req.XXXXXX")"
+		printf '%s' "$_body" >"$_tmp_req"
+		# shellcheck disable=SC2086
 		_http_code="$({
 			printf 'header = "X-API-Key: %s"\n' "$CSLITE_KEY_VAL"
 			printf 'header = "Accept: application/json"\n'
 			printf 'header = "Content-Type: application/json"\n'
-		} | curl -sS -m 20 -K - -X "$_method" -d "$_body" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")"
+		} | curl -sS $_retry_args -m "$_max_time" -K - -X "$_method" --data-binary "@$_tmp_req" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")" || _http_code="000"
 	else
+		# shellcheck disable=SC2086
 		_http_code="$({
 			printf 'header = "X-API-Key: %s"\n' "$CSLITE_KEY_VAL"
 			printf 'header = "Accept: application/json"\n'
-		} | curl -sS -m 20 -K - -X "$_method" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")"
+		} | curl -sS $_retry_args -m "$_max_time" -K - -X "$_method" -o "$_tmp_body" -w '%{http_code}' "${CSLITE_URL_VAL}${_path}")" || _http_code="000"
 	fi
 
-	_resp_text="$(cat "$_tmp_body")"
-	rm_native "$_tmp_body"
+	_resp_text="$(cat "$_tmp_body" 2>/dev/null || true)"
+	rm_native "$_tmp_body" "$_tmp_req"
 	trap - EXIT INT TERM
 
 	if [ "$_http_code" -lt 200 ] || [ "$_http_code" -ge 300 ]; then
@@ -125,16 +142,11 @@ api_request() {
 json_escape() {
 	if command -v python3 >/dev/null 2>&1; then
 		python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"
-	elif command -v node >/dev/null 2>&1; then
-		node -e 'console.log(JSON.stringify(process.argv[1]))' "$1"
 	else
 		printf '%s' "$1" | awk '
 			BEGIN { ORS=""; print "\"" }
 			{
-				gsub(/\\/, "\\\\")
-				gsub(/"/, "\\\"")
-				gsub(/\t/, "\\t")
-				gsub(/\r/, "\\r")
+				gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "\\r")
 				if (NR > 1) printf "\\n"
 				printf "%s", $0
 			}
@@ -146,8 +158,6 @@ json_escape() {
 url_encode() {
 	if command -v python3 >/dev/null 2>&1; then
 		python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
-	elif command -v node >/dev/null 2>&1; then
-		node -e 'console.log(encodeURIComponent(process.argv[1]))' "$1"
 	else
 		printf '%s' "$1"
 	fi
@@ -158,8 +168,6 @@ extract_cmd_field() {
 	_field="$2"
 	if command -v python3 >/dev/null 2>&1; then
 		printf '%s' "$_json" | python3 -c 'import json,sys; d=json.load(sys.stdin).get("data") or {}; print(d.get(sys.argv[1],""))' "$_field"
-	elif command -v node >/dev/null 2>&1; then
-		printf '%s' "$_json" | node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(0,"utf8")).data||{}; console.log(d[process.argv[1]]??"")' "$_field"
 	else
 		printf '%s' "$_json" | sed -n "s/.*\"${_field}\":\"\\([^\"]*\\)\".*/\\1/p" | head -n 1
 	fi
@@ -175,11 +183,11 @@ cmd_devices() {
 	_qs=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--status) _qs="${_qs}${_qs:+&}status=$(url_encode "$2")"; shift 2 ;;
-			--search) _qs="${_qs}${_qs:+&}search=$(url_encode "$2")"; shift 2 ;;
-			--group) _qs="${_qs}${_qs:+&}group=$(url_encode "$2")"; shift 2 ;;
-			--page) _qs="${_qs}${_qs:+&}page=$(url_encode "$2")"; shift 2 ;;
-			--per-page) _qs="${_qs}${_qs:+&}per_page=$(url_encode "$2")"; shift 2 ;;
+			--status) need_val "$1" $#; _qs="${_qs}${_qs:+&}status=$(url_encode "$2")"; shift 2 ;;
+			--search) need_val "$1" $#; _qs="${_qs}${_qs:+&}search=$(url_encode "$2")"; shift 2 ;;
+			--group) need_val "$1" $#; _qs="${_qs}${_qs:+&}group=$(url_encode "$2")"; shift 2 ;;
+			--page) need_val "$1" $#; _qs="${_qs}${_qs:+&}page=$(url_encode "$2")"; shift 2 ;;
+			--per-page) need_val "$1" $#; _qs="${_qs}${_qs:+&}per_page=$(url_encode "$2")"; shift 2 ;;
 			*) echo "Unknown flag: $1" >&2; exit 2 ;;
 		esac
 	done
@@ -192,27 +200,44 @@ cmd_device() {
 }
 
 cmd_run() {
-	[ $# -ge 2 ] || { echo "Usage: run <dev_id[,dev_id2]> <command> [options]" >&2; exit 2; }
+	[ $# -ge 2 ] || { echo "Usage: run <dev_id[,dev_id2]> <command|-> [options]" >&2; exit 2; }
 	_targets_csv="$1"
 	_content="$2"
 	shift 2
 
 	_timeout=60
+	_queue_timeout=""
 	_name=""
 	_shell=""
 	_wait=1
-	_wait_sec=60
+	_wait_sec=""
+	_fail_if_offline="true"
+	_read_stdin=0
+	[ "$_content" = "-" ] && _read_stdin=1
+
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--timeout) _timeout="$2"; shift 2 ;;
-			--name) _name="$2"; shift 2 ;;
-			--shell) _shell="$2"; shift 2 ;;
+			--timeout) need_val "$1" $#; _timeout="$2"; shift 2 ;;
+			--queue-timeout) need_val "$1" $#; _queue_timeout="$2"; shift 2 ;;
+			--name) need_val "$1" $#; _name="$2"; shift 2 ;;
+			--shell) need_val "$1" $#; _shell="$2"; shift 2 ;;
 			--no-wait) _wait=0; shift ;;
-			--wait-timeout) _wait_sec="$2"; shift 2 ;;
+			--wait-timeout) need_val "$1" $#; _wait_sec="$2"; shift 2 ;;
+			--allow-offline) _fail_if_offline="false"; shift ;;
+			--fail-if-offline) _fail_if_offline="true"; shift ;;
+			--stdin) _read_stdin=1; shift ;;
+			--output-only|-o) shift ;;
 			*) echo "Unknown flag: $1" >&2; exit 2 ;;
 		esac
 	done
 
+	if [ "$_read_stdin" -eq 1 ]; then
+		_content="$(cat)"
+	fi
+	if [ -z "$_wait_sec" ]; then
+		_wait_sec=$((_timeout + 10))
+		[ "$_wait_sec" -gt 120 ] && _wait_sec=120
+	fi
 	if [ -z "$_name" ]; then
 		_short="$(printf '%s' "$_content" | tr '\n\r\t' '   ' | cut -c 1-48)"
 		_name="skill: $_short"
@@ -228,23 +253,46 @@ cmd_run() {
 		_targets_json="${_targets_json}${_targets_json:+,}$_escaped_t"
 	done
 	IFS="$_old_ifs"
-
 	[ -n "$_targets_json" ] || { echo "Error: target device IDs cannot be empty" >&2; exit 2; }
 
-	_payload="{\"name\":$(json_escape "$_name"),\"type\":\"immediate\",\"target_type\":\"devices\",\"target_ids\":[${_targets_json}],\"content\":$(json_escape "$_content"),\"timeout\":${_timeout}"
+	_payload="{\"name\":$(json_escape "$_name"),\"type\":\"immediate\",\"target_type\":\"devices\",\"target_ids\":[${_targets_json}],\"content\":$(json_escape "$_content"),\"timeout\":${_timeout},\"fail_if_offline\":${_fail_if_offline}"
+	[ -n "$_queue_timeout" ] && _payload="${_payload},\"queue_timeout\":${_queue_timeout}"
 	[ -n "$_shell" ] && _payload="${_payload},\"shell\":$(json_escape "$_shell")"
 	_payload="${_payload}}"
 
-	_create_resp="$(api_request POST "/api/commands" "$_payload")"
+	_now_s="$(date +%s)"
+	_deadline=$((_now_s + _wait_sec))
+	_init_wait_ms=0
+	if [ "$_wait" -eq 1 ]; then
+		_init_wait_ms=$((_wait_sec * 1000))
+		[ "$_init_wait_ms" -gt 15000 ] && _init_wait_ms=15000
+	fi
+	_post_path="/api/commands"
+	[ "$_init_wait_ms" -gt 0 ] && _post_path="/api/commands?wait_ms=${_init_wait_ms}"
+
+	_create_resp="$(api_request POST "$_post_path" "$_payload" 35)"
 	_cmd_id="$(extract_cmd_field "$_create_resp" "id")"
+	_status="$(extract_cmd_field "$_create_resp" "status")"
 	if [ "$_wait" -eq 0 ] || [ -z "$_cmd_id" ]; then
 		printf '%s\n' "$_create_resp"
 		return 0
 	fi
+	case "$_status" in
+		completed|failed|timeout|cancelled)
+			printf '%s\n' "$_create_resp"
+			return 0
+			;;
+	esac
 
-	_elapsed=0
-	while [ "$_elapsed" -lt "$_wait_sec" ]; do
-		_detail="$(api_request GET "/api/commands/$(url_encode "$_cmd_id")")"
+	_detail="$_create_resp"
+	while :; do
+		_now_s="$(date +%s)"
+		_rem=$((_deadline - _now_s))
+		[ "$_rem" -gt 0 ] || break
+		_slice_ms=$((_rem * 1000))
+		[ "$_slice_ms" -gt 15000 ] && _slice_ms=15000
+		_t0="$(date +%s)"
+		_detail="$(api_request GET "/api/commands/$(url_encode "$_cmd_id")?wait_ms=${_slice_ms}" "" 35)"
 		_status="$(extract_cmd_field "$_detail" "status")"
 		case "$_status" in
 			completed|failed|timeout|cancelled)
@@ -252,23 +300,29 @@ cmd_run() {
 				return 0
 				;;
 		esac
-		sleep 1
-		_elapsed=$((_elapsed + 1))
+		_t1="$(date +%s)"
+		[ $((_t1 - _t0)) -lt 1 ] && sleep 1
 	done
 
-	api_request GET "/api/commands/$(url_encode "$_cmd_id")"
+	printf '%s\n' "$_detail"
 }
 
 cmd_get_command() {
-	[ $# -ge 1 ] || { echo "Usage: cmd <command_id>" >&2; exit 2; }
-	api_request GET "/api/commands/$(url_encode "$1")"
+	[ $# -ge 1 ] || { echo "Usage: cmd <command_id> [--wait-ms MS]" >&2; exit 2; }
+	_cid="$1"; shift
+	_qs=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--wait-ms) need_val "$1" $#; _qs="?wait_ms=$(url_encode "$2")"; shift 2 ;;
+			*) echo "Unknown flag: $1" >&2; exit 2 ;;
+		esac
+	done
+	api_request GET "/api/commands/$(url_encode "$_cid")${_qs}" "" 35
 }
 
 cmd_cancel() {
 	[ $# -ge 1 ] || { echo "Usage: cancel <command_id> [cancel|pause|resume]" >&2; exit 2; }
-	_cmd_id="$1"
-	_action="${2:-cancel}"
-	api_request PUT "/api/commands/$(url_encode "$_cmd_id")" "{\"action\":$(json_escape "$_action")}"
+	api_request PUT "/api/commands/$(url_encode "$1")" "{\"action\":$(json_escape "${2:-cancel}")}"
 }
 
 cmd_logs() {
@@ -283,9 +337,9 @@ cmd_logs() {
 	fi
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--level) _qs="${_qs}${_qs:+&}level=$(url_encode "$2")"; shift 2 ;;
-			--page) _qs="${_qs}${_qs:+&}page=$(url_encode "$2")"; shift 2 ;;
-			--per-page) _qs="${_qs}${_qs:+&}per_page=$(url_encode "$2")"; shift 2 ;;
+			--level) need_val "$1" $#; _qs="${_qs}${_qs:+&}level=$(url_encode "$2")"; shift 2 ;;
+			--page) need_val "$1" $#; _qs="${_qs}${_qs:+&}page=$(url_encode "$2")"; shift 2 ;;
+			--per-page) need_val "$1" $#; _qs="${_qs}${_qs:+&}per_page=$(url_encode "$2")"; shift 2 ;;
 			*) echo "Unknown flag: $1" >&2; exit 2 ;;
 		esac
 	done
@@ -293,17 +347,14 @@ cmd_logs() {
 }
 
 cmd_mcp_info() {
-	curl -fsS -m 15 "${CSLITE_URL_VAL}/.well-known/mcp.json"
+	curl -fsS --retry 2 --retry-delay 1 -m 15 "${CSLITE_URL_VAL}/.well-known/mcp.json"
 	printf '\n'
 }
 
 SUBCMD="${1:-help}"
 [ $# -gt 0 ] && shift
 case "$SUBCMD" in
-	-h|--help|help)
-		usage
-		exit 0
-		;;
+	-h|--help|help) usage; exit 0 ;;
 	check) load_credentials; cmd_check ;;
 	devices) load_credentials; cmd_devices "$@" ;;
 	device) load_credentials; cmd_device "$@" ;;
@@ -312,6 +363,10 @@ case "$SUBCMD" in
 	cancel) load_credentials; cmd_cancel "$@" ;;
 	logs) load_credentials; cmd_logs "$@" ;;
 	mcp-info) load_credentials; cmd_mcp_info ;;
+	push|pull)
+		echo "Error: '$SUBCMD' requires Node.js >= 18 (not found in PATH)." >&2
+		exit 1
+		;;
 	*)
 		echo "Unknown subcommand: $SUBCMD" >&2
 		usage >&2

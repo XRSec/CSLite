@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import type {
   AgentPollCommandsRequest,
+  CommandTask,
   CommandType,
   DeviceMetrics,
 } from '../../../shared/types';
@@ -12,7 +13,7 @@ import { generateId } from './crypto';
 import { loadDeviceGroupIdsMap, uniqueStrings } from './device-groups';
 import { getOnlineThresholdMs, isDeviceOnline } from './device-helpers';
 import { writeDeviceLog } from './reconcile';
-import { getClientIp } from './response';
+import { getClientIp, parseJsonSafe } from './response';
 import type { ResolvedRuntimeConfig } from './runtime-settings';
 
 export interface AgentDeviceRow {
@@ -297,4 +298,73 @@ export async function persistAgentTelemetry(
       // Auto-upgrade dispatch must never fail heartbeat/telemetry ingestion.
     }
   }
+}
+
+interface QueuedTaskRow {
+  id: string;
+  execution_id: string;
+  command_id: string;
+  cmd_name: string;
+  cmd_type: CommandType;
+  cmd_schedule: string;
+  cmd_content: string;
+  cmd_timeout: number;
+  cmd_shell: string;
+  cmd_env_vars_json: string | null;
+}
+
+/**
+ * Atomically claims up to `limit` queued execution_results for `deviceId` and sets execution timeout_at.
+ */
+export async function claimQueuedTasksForDevice(
+  driver: SqlDriver,
+  deviceId: string,
+  limit: number,
+  defaultTimeoutSeconds: number,
+): Promise<CommandTask[]> {
+  const now = new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const candidates = await driver.all<QueuedTaskRow>(
+    "SELECT er.id, er.execution_id, er.command_id, c.name AS cmd_name, c.type AS cmd_type, c.schedule AS cmd_schedule, c.content AS cmd_content, c.timeout AS cmd_timeout, c.shell AS cmd_shell, c.env_vars_json AS cmd_env_vars_json FROM execution_results er INNER JOIN commands c ON c.id = er.command_id WHERE er.device_id = ? AND er.status = 'queued' AND c.status IN ('pending', 'running') ORDER BY er.created_at ASC LIMIT ?",
+    [deviceId, limit],
+  );
+  const tasks: CommandTask[] = [];
+  for (const row of candidates) {
+    const timeoutSec =
+      Number(row.cmd_timeout) > 0 ? Number(row.cmd_timeout) : defaultTimeoutSeconds;
+    const timeoutAt = new Date(nowMs + timeoutSec * 1000).toISOString();
+    const claim = await driver.run(
+      "UPDATE execution_results SET status = 'running', started_at = ?, timeout_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+      [nowIso, timeoutAt, nowIso, row.id],
+    );
+    if (claim.changes === 1) {
+      await driver.batch([
+        {
+          sql: "UPDATE executions SET status = 'running' WHERE id = ? AND status = 'queued'",
+          params: [row.execution_id],
+        },
+        {
+          sql: "UPDATE commands SET status = 'running', updated_at = ? WHERE id = ? AND status = 'pending'",
+          params: [nowIso, row.command_id],
+        },
+      ]);
+      tasks.push({
+        result_id: row.id,
+        command_id: row.command_id,
+        execution_id: row.execution_id,
+        name: row.cmd_name,
+        type: row.cmd_type,
+        schedule: row.cmd_schedule || undefined,
+        content: row.cmd_content,
+        timeout: timeoutSec,
+        shell: row.cmd_shell || undefined,
+        env_vars: parseJsonSafe<Record<string, string> | undefined>(
+          row.cmd_env_vars_json,
+          undefined,
+        ),
+      });
+    }
+  }
+  return tasks;
 }

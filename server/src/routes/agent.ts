@@ -7,11 +7,10 @@ import {
   type AgentRegisterRequest,
   type AgentResultRequest,
   type AgentUpgradeStatusRequest,
-  type CommandTask,
-  type CommandType,
 } from '../../../shared/types';
 import type { SqlStatement } from '../db/driver';
 import {
+  claimQueuedTasksForDevice,
   hasPollTelemetry,
   materializeDueScheduledForDevice,
   persistAgentTelemetry,
@@ -21,7 +20,12 @@ import {
 import { recordDeviceUpgradeStatus } from '../lib/auto-upgrade';
 import { maybeRunScheduledCleanup } from '../lib/cleanup';
 import { generateId } from '../lib/crypto';
-import { authenticateAgentRequest, failDeviceOrTombstone } from '../lib/device-helpers';
+import {
+  authenticateAgentRequest,
+  extractAgentApiKey,
+  failDeviceOrTombstone,
+} from '../lib/device-helpers';
+import { maxAgentLongPollMs, parseWaitMs, waitForDeviceWake } from '../lib/wait-hub';
 import { DownloadLimiter } from '../lib/download-limiter';
 import { resolveActiveReleaseStore } from '../lib/oss-providers';
 import {
@@ -42,42 +46,14 @@ import {
   fail,
   getClientIp,
   ok,
-  parseJsonSafe,
   readJsonBody,
   truncateUtf8Bytes,
 } from '../lib/response';
 import { resolveRuntimeConfig } from '../lib/runtime-settings';
 import { authenticateApiKeyWithScope, type AppEnv } from '../middleware/auth';
 
-interface QueuedTaskRow {
-  id: string;
-  execution_id: string;
-  command_id: string;
-  cmd_name: string;
-  cmd_type: CommandType;
-  cmd_schedule: string;
-  cmd_content: string;
-  cmd_timeout: number;
-  cmd_shell: string;
-  cmd_env_vars_json: string | null;
-}
-
-const LAST_SEEN_THROTTLE_MS = 30_000;
+const LAST_SEEN_THROTTLE_MS = 15_000;
 const downloadLimiter = new DownloadLimiter();
-
-function extractApiKey(c: Context, bodyKey?: unknown): string {
-  const headerKey = c.req.header('x-api-key')?.trim();
-  if (headerKey) return headerKey;
-  const auth = c.req.header('authorization')?.trim();
-  if (auth?.toLowerCase().startsWith('bearer ')) {
-    return auth.slice(7).trim();
-  }
-  if (typeof bodyKey === 'string' && bodyKey.trim()) {
-    return bodyKey.trim();
-  }
-  const queryKey = c.req.query('api_key')?.trim();
-  return queryKey || '';
-}
 
 async function handlePollCommands(
   c: Context<AppEnv>,
@@ -85,6 +61,7 @@ async function handlePollCommands(
   rawLimit: unknown,
   rawApiKey: string,
   pollTelemetry?: PollTelemetry,
+  rawWaitMs?: unknown,
 ): Promise<Response> {
   const driver = c.get('driver');
   const config = c.get('config');
@@ -139,54 +116,14 @@ async function handlePollCommands(
   );
 
   // 3. Atomic claim of up to `limit` queued results for this device
-  const candidates = await driver.all<QueuedTaskRow>(
-    "SELECT er.id, er.execution_id, er.command_id, c.name AS cmd_name, c.type AS cmd_type, c.schedule AS cmd_schedule, c.content AS cmd_content, c.timeout AS cmd_timeout, c.shell AS cmd_shell, c.env_vars_json AS cmd_env_vars_json FROM execution_results er INNER JOIN commands c ON c.id = er.command_id WHERE er.device_id = ? AND er.status = 'queued' AND c.status IN ('pending', 'running') ORDER BY er.created_at ASC LIMIT ?",
-    [agentRow.device_id, limit],
+  let tasks = await claimQueuedTasksForDevice(
+    driver,
+    agentRow.device_id,
+    limit,
+    config.defaultTimeoutSeconds,
   );
 
-  const tasks: CommandTask[] = [];
-  for (const row of candidates) {
-    const timeoutSec =
-      Number(row.cmd_timeout) > 0 ? Number(row.cmd_timeout) : config.defaultTimeoutSeconds;
-    const timeoutAt = new Date(nowMs + timeoutSec * 1000).toISOString();
-
-    const claim = await driver.run(
-      "UPDATE execution_results SET status = 'running', started_at = ?, timeout_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
-      [nowIso, timeoutAt, nowIso, row.id],
-    );
-
-    if (claim.changes === 1) {
-      await driver.batch([
-        {
-          sql: "UPDATE executions SET status = 'running' WHERE id = ? AND status = 'queued'",
-          params: [row.execution_id],
-        },
-        {
-          sql: "UPDATE commands SET status = 'running', updated_at = ? WHERE id = ? AND status = 'pending'",
-          params: [nowIso, row.command_id],
-        },
-      ]);
-
-      const envVars = parseJsonSafe<Record<string, string> | undefined>(
-        row.cmd_env_vars_json,
-        undefined,
-      );
-      tasks.push({
-        result_id: row.id,
-        command_id: row.command_id,
-        execution_id: row.execution_id,
-        name: row.cmd_name,
-        type: row.cmd_type,
-        schedule: row.cmd_schedule || undefined,
-        content: row.cmd_content,
-        timeout: timeoutSec,
-        shell: row.cmd_shell || undefined,
-        env_vars: envVars,
-      });
-    }
-  }
-
-  // 4. Persist telemetry immediately if carried, else throttled devices.last_seen (> 30s or offline)
+  // 4. Persist telemetry immediately if carried, else throttled devices.last_seen (> 15s or offline)
   if (pollTelemetry && hasPollTelemetry(pollTelemetry)) {
     await persistAgentTelemetry(c, driver, agentRow, pollTelemetry, nowIso, runtimeCfg);
   } else {
@@ -204,12 +141,31 @@ async function handlePollCommands(
     }
   }
 
+  // 5. Optional long-poll on stateful Node runtime (instant wakeup when commands enqueue)
+  const supportedLongPollMs = maxAgentLongPollMs(config.runtime);
+  const requestedWaitMs = parseWaitMs(rawWaitMs, supportedLongPollMs);
+  if (tasks.length === 0 && requestedWaitMs > 0) {
+    const woken = await waitForDeviceWake(agentRow.device_id, requestedWaitMs, c.req.raw.signal);
+    if (woken) {
+      await reapTimedOutExecutions(driver, new Date().toISOString());
+      tasks = await claimQueuedTasksForDevice(
+        driver,
+        agentRow.device_id,
+        limit,
+        config.defaultTimeoutSeconds,
+      );
+    }
+  }
+
   await maybeRunScheduledCleanup(driver, config, now);
 
   return ok(c, {
     commands: tasks,
     poll_interval: runtimeCfg.pollInterval,
     next_heartbeat: runtimeCfg.heartbeatInterval,
+    ...(rawWaitMs !== undefined && supportedLongPollMs > 0
+      ? { long_poll_ms: supportedLongPollMs }
+      : {}),
   });
 }
 
@@ -222,7 +178,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const body = await readJsonBody<Partial<AgentRegisterRequest>>(c, config.maxPayloadBytes);
     const nowIso = new Date().toISOString();
 
-    const rawApiKey = extractApiKey(c, body.api_key);
+    const rawApiKey = extractAgentApiKey(c, body.api_key);
     const auth = await authenticateAgentRequest(c, rawApiKey, nowIso, false);
     if (!auth.ok) return auth.response;
     const { keyAuth } = auth;
@@ -396,7 +352,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const body = await readJsonBody<Partial<AgentHeartbeatRequest>>(c, config.maxPayloadBytes);
     const nowIso = new Date().toISOString();
 
-    const rawApiKey = extractApiKey(c, body.api_key);
+    const rawApiKey = extractAgentApiKey(c, body.api_key);
     const auth = await authenticateAgentRequest(c, rawApiKey, nowIso);
     if (!auth.ok) return auth.response;
     const { keyAuth } = auth;
@@ -441,8 +397,9 @@ export function createAgentRoutes(): Hono<AppEnv> {
   router.get('/commands', async (c) => {
     const agentId = c.req.query('agent_id')?.trim() || '';
     const limit = c.req.query('limit');
-    const rawApiKey = extractApiKey(c);
-    return handlePollCommands(c, agentId, limit, rawApiKey);
+    const waitMs = c.req.query('wait_ms');
+    const rawApiKey = extractAgentApiKey(c);
+    return handlePollCommands(c, agentId, limit, rawApiKey, undefined, waitMs);
   });
 
   router.post('/commands', async (c) => {
@@ -455,14 +412,22 @@ export function createAgentRoutes(): Hono<AppEnv> {
       c.req.query('agent_id')?.trim() ||
       '';
     const limit = body.limit ?? c.req.query('limit');
-    const rawApiKey = extractApiKey(c, body.api_key);
-    return handlePollCommands(c, agentId, limit, rawApiKey, {
-      metrics: body.metrics,
-      ip_address: body.ip_address,
-      version: body.version,
-      os_version: body.os_version,
-      hostname: body.hostname,
-    });
+    const waitMs = body.wait_ms ?? c.req.query('wait_ms');
+    const rawApiKey = extractAgentApiKey(c, body.api_key);
+    return handlePollCommands(
+      c,
+      agentId,
+      limit,
+      rawApiKey,
+      {
+        metrics: body.metrics,
+        ip_address: body.ip_address,
+        version: body.version,
+        os_version: body.os_version,
+        hostname: body.hostname,
+      },
+      waitMs,
+    );
   });
 
   router.post('/result', async (c) => {
@@ -471,7 +436,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const body = await readJsonBody<Partial<AgentResultRequest>>(c, config.maxPayloadBytes);
     const nowIso = new Date().toISOString();
 
-    const rawApiKey = extractApiKey(c, body.api_key);
+    const rawApiKey = extractAgentApiKey(c, body.api_key);
     const auth = await authenticateAgentRequest(c, rawApiKey, nowIso);
     if (!auth.ok) return auth.response;
     const { keyAuth } = auth;
@@ -587,7 +552,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const body = await readJsonBody<Partial<AgentUpgradeStatusRequest>>(c, config.maxPayloadBytes);
     const nowIso = new Date().toISOString();
 
-    const rawApiKey = extractApiKey(c, body.api_key);
+    const rawApiKey = extractAgentApiKey(c, body.api_key);
     const auth = await authenticateAgentRequest(c, rawApiKey, nowIso);
     if (!auth.ok) return auth.response;
     const { keyAuth } = auth;
@@ -661,7 +626,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const driver = c.get('driver');
     const nowIso = new Date().toISOString();
 
-    const rawApiKey = extractApiKey(c);
+    const rawApiKey = extractAgentApiKey(c);
     const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
     if (!keyAuth) {
       return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);
@@ -709,7 +674,7 @@ export function createAgentRoutes(): Hono<AppEnv> {
     const driver = c.get('driver');
     const nowIso = new Date().toISOString();
 
-    const rawApiKey = extractApiKey(c);
+    const rawApiKey = extractAgentApiKey(c);
     const keyAuth = await authenticateApiKeyWithScope(driver, rawApiKey, nowIso);
     if (!keyAuth) {
       return fail(c, ErrorCode.UNAUTHORIZED, 'Invalid API key', 401);

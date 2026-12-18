@@ -66,7 +66,17 @@ function main(): void {
   }
 
   const client = new CsliteClient({ baseUrl, apiKey });
-  const server = createMcpServer(client);
+  const localFs = {
+    async readFile(localPath: string): Promise<Uint8Array> {
+      const buf = await fs.promises.readFile(localPath);
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    },
+    async writeFile(localPath: string, data: Uint8Array): Promise<void> {
+      await fs.promises.mkdir(path.dirname(path.resolve(localPath)), { recursive: true });
+      await fs.promises.writeFile(localPath, data);
+    },
+  };
+  const server = createMcpServer(client, { localFs });
   startStdioServer(server);
 }
 

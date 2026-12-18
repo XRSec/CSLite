@@ -1,6 +1,6 @@
 [package]
 name = "cslite-agent-rs"
-version = "1.3.3"
+version = "1.3.4"
 edition = "2021"
 description = "Lightweight single-binary Rust agent for Cslite"
 

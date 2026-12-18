@@ -1,4 +1,14 @@
 import type { CsliteClient, ListDevicesParams, ListLogsParams, RunCommandParams } from './client';
+import { base64ToBytes, bytesToBase64 } from './file-transfer';
+
+export interface LocalFileBridge {
+  readFile(localPath: string): Promise<Uint8Array>;
+  writeFile(localPath: string, data: Uint8Array): Promise<void>;
+}
+
+export interface McpServerOptions {
+  localFs?: LocalFileBridge;
+}
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -80,6 +90,17 @@ export const MCP_TOOLS: McpToolDef[] = [
         content: { type: 'string', description: 'Shell command or script to execute' },
         name: { type: 'string', description: 'Optional human-readable command label' },
         timeout: { type: 'integer', minimum: 1, maximum: 86400, default: 60, description: 'Agent execution timeout in seconds' },
+        queue_timeout: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 86400,
+          description: 'Optional max seconds a queued task waits for an agent to claim it before timing out',
+        },
+        fail_if_offline: {
+          type: 'boolean',
+          default: true,
+          description: 'Fast-fail with DEVICE_OFFLINE (40011) if target device(s) appear offline. Set false to queue for offline devices.',
+        },
         shell: { type: 'string', description: 'Optional shell binary (e.g., bash, sh, pwsh)' },
         env_vars: {
           type: 'object',
@@ -138,6 +159,41 @@ export const MCP_TOOLS: McpToolDef[] = [
       },
     },
   },
+  {
+    name: 'cslite_push_file',
+    description:
+      'Atomically upload a file to a CSLite device with gzip compression, auto-chunking, and SHA-256 verification. Provide local_path (local stdio MCP), content (UTF-8 text), or content_base64 (binary).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device_id: { type: 'string', description: 'Target device ID (e.g., dev_...)' },
+        remote_path: { type: 'string', description: 'Destination path on the remote device' },
+        local_path: { type: 'string', description: 'Local file path to upload (supported in local stdio MCP mode)' },
+        content: { type: 'string', description: 'UTF-8 file content to upload' },
+        content_base64: { type: 'string', description: 'Base64-encoded binary content to upload' },
+        mode: { type: 'string', description: 'Optional octal chmod mode (e.g., 0644, 0755)' },
+        timeout: { type: 'integer', minimum: 5, maximum: 600, default: 60 },
+      },
+      required: ['device_id', 'remote_path'],
+    },
+  },
+  {
+    name: 'cslite_pull_file',
+    description:
+      'Download a file from a CSLite device with gzip compression, auto-chunking, and SHA-256 verification. Optionally writes directly to local_path (local stdio MCP) or returns utf8/base64 content.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        device_id: { type: 'string', description: 'Source device ID (e.g., dev_...)' },
+        remote_path: { type: 'string', description: 'Path on the remote device' },
+        local_path: { type: 'string', description: 'Optional local destination path (local stdio MCP mode)' },
+        encoding: { type: 'string', enum: ['utf8', 'base64'], default: 'utf8' },
+        max_bytes: { type: 'integer', minimum: 1, maximum: 52428800, default: 10485760 },
+        timeout: { type: 'integer', minimum: 5, maximum: 600, default: 60 },
+      },
+      required: ['device_id', 'remote_path'],
+    },
+  },
 ];
 
 function asString(v: unknown): string {
@@ -158,7 +214,7 @@ function negotiateProtocolVersion(requested: unknown): string {
   return '2024-11-05';
 }
 
-export function createMcpServer(client: CsliteClient) {
+export function createMcpServer(client: CsliteClient, options: McpServerOptions = {}) {
   async function callTool(name: string, args: Record<string, unknown> = {}) {
     switch (name) {
       case 'cslite_list_devices': {
@@ -184,6 +240,8 @@ export function createMcpServer(client: CsliteClient) {
           content: asString(args.content),
           name: asString(args.name) || undefined,
           timeout: asOptionalInt(args.timeout),
+          queue_timeout: asOptionalInt(args.queue_timeout),
+          fail_if_offline: typeof args.fail_if_offline === 'boolean' ? args.fail_if_offline : true,
           shell: asString(args.shell) || undefined,
           env_vars:
             args.env_vars && typeof args.env_vars === 'object' && !Array.isArray(args.env_vars)
@@ -217,6 +275,72 @@ export function createMcpServer(client: CsliteClient) {
           per_page: asOptionalInt(args.per_page),
         };
         return client.listLogs(params);
+      }
+      case 'cslite_push_file': {
+        const deviceId = asString(args.device_id).trim();
+        const remotePath = asString(args.remote_path).trim();
+        const localPath = asString(args.local_path).trim();
+        let bytes: Uint8Array;
+        if (localPath) {
+          if (!options.localFs) {
+            throw new Error(
+              'local_path is only supported in local stdio MCP mode; pass content or content_base64 over remote HTTP /mcp',
+            );
+          }
+          bytes = await options.localFs.readFile(localPath);
+        } else if (typeof args.content_base64 === 'string') {
+          bytes = base64ToBytes(args.content_base64);
+        } else if (typeof args.content === 'string') {
+          bytes = new TextEncoder().encode(args.content);
+        } else {
+          throw new Error('One of local_path, content, or content_base64 is required');
+        }
+        return client.pushFile({
+          device_id: deviceId,
+          remote_path: remotePath,
+          bytes,
+          mode: asString(args.mode).trim() || undefined,
+          timeout: asOptionalInt(args.timeout),
+        });
+      }
+      case 'cslite_pull_file': {
+        const deviceId = asString(args.device_id).trim();
+        const remotePath = asString(args.remote_path).trim();
+        const localPath = asString(args.local_path).trim();
+        if (localPath && !options.localFs) {
+          throw new Error(
+            'local_path is only supported in local stdio MCP mode; omit local_path over remote HTTP /mcp',
+          );
+        }
+        const pulled = await client.pullFile({
+          device_id: deviceId,
+          remote_path: remotePath,
+          max_bytes: asOptionalInt(args.max_bytes),
+          timeout: asOptionalInt(args.timeout),
+        });
+        if (localPath && options.localFs) {
+          await options.localFs.writeFile(localPath, pulled.bytes);
+          return {
+            device_id: pulled.device_id,
+            remote_path: pulled.remote_path,
+            local_path: localPath,
+            size_bytes: pulled.size_bytes,
+            sha256: pulled.sha256,
+            chunks: pulled.chunks,
+          };
+        }
+        const encoding = asString(args.encoding) === 'base64' ? 'base64' : 'utf8';
+        return {
+          device_id: pulled.device_id,
+          remote_path: pulled.remote_path,
+          size_bytes: pulled.size_bytes,
+          sha256: pulled.sha256,
+          chunks: pulled.chunks,
+          encoding,
+          ...(encoding === 'base64'
+            ? { content_base64: bytesToBase64(pulled.bytes) }
+            : { content: new TextDecoder('utf-8').decode(pulled.bytes) }),
+        };
       }
       default:
         throw new Error(`Unknown tool: ${name}`);

@@ -20,19 +20,27 @@ import {
   type CommandRow,
   type ExecutionRow,
 } from '../lib/command-helpers';
+import { loadCommandDetail, waitForCommandRow } from '../lib/command-wait';
 import { CronValidationError, nextCronAfter, parseCron } from '../lib/cron';
 import { generateId } from '../lib/crypto';
 import { uniqueStrings } from '../lib/device-groups';
+import { getDispatchLivenessMs, isDeviceOnline } from '../lib/device-helpers';
 import { reapTimedOutExecutions, writeAuditLog } from '../lib/reconcile';
+import { resolveRuntimeConfig } from '../lib/runtime-settings';
 import { resolveEffectiveTimeZone } from '../lib/timezone';
 import {
   fail,
   getClientIp,
   ok,
-  parseJsonSafe,
   parsePagination,
   readJsonBody,
 } from '../lib/response';
+import {
+  maxClientWaitMs,
+  notifyCommandUpdated,
+  notifyDeviceQueued,
+  parseWaitMs,
+} from '../lib/wait-hub';
 import { requireAuth, type AppEnv } from '../middleware/auth';
 
 export function createCommandRoutes(): Hono<AppEnv> {
@@ -80,6 +88,21 @@ export function createCommandRoutes(): Hono<AppEnv> {
       return fail(c, ErrorCode.VALIDATION_ERROR, 'timeout must be an integer between 1 and 86400', 400);
     }
 
+    let explicitQueueTimeout: number | undefined;
+    if (body.queue_timeout !== undefined && body.queue_timeout !== null) {
+      const qt = Number(body.queue_timeout);
+      if (!Number.isInteger(qt) || qt < 1 || qt > 86400) {
+        return fail(
+          c,
+          ErrorCode.VALIDATION_ERROR,
+          'queue_timeout must be an integer between 1 and 86400',
+          400,
+        );
+      }
+      explicitQueueTimeout = qt;
+    }
+    const failIfOffline = body.fail_if_offline === true;
+
     const shell = typeof body.shell === 'string' ? body.shell.trim().slice(0, 64) : '';
     let envVarsJson: string | null = null;
     if (body.env_vars !== undefined && body.env_vars !== null) {
@@ -113,9 +136,10 @@ export function createCommandRoutes(): Hono<AppEnv> {
     const placeholders = targetIds.map(() => '?').join(', ');
 
     let resolvedDeviceIds: string[] = [];
+    const deviceLastSeen = new Map<string, string>();
     if (targetType === 'devices') {
-      const devices = await driver.all<{ id: string; owner_id: number }>(
-        `SELECT id, owner_id FROM devices WHERE id IN (${placeholders})`,
+      const devices = await driver.all<{ id: string; owner_id: number; last_seen: string }>(
+        `SELECT id, owner_id, last_seen FROM devices WHERE id IN (${placeholders})`,
         targetIds,
       );
       if (devices.length !== targetIds.length) {
@@ -123,6 +147,9 @@ export function createCommandRoutes(): Hono<AppEnv> {
       }
       if (!isAdmin && devices.some((d) => Number(d.owner_id) !== user.id)) {
         return fail(c, ErrorCode.FORBIDDEN, 'Forbidden for one or more target devices', 403);
+      }
+      for (const d of devices) {
+        deviceLastSeen.set(d.id, d.last_seen || '');
       }
       resolvedDeviceIds = targetIds;
     } else {
@@ -136,12 +163,15 @@ export function createCommandRoutes(): Hono<AppEnv> {
       if (!isAdmin && groups.some((g) => Number(g.created_by) !== user.id)) {
         return fail(c, ErrorCode.FORBIDDEN, 'Forbidden for one or more target groups', 403);
       }
-      const groupDevices = await driver.all<{ id: string; owner_id: number }>(
-        `SELECT DISTINCT d.id, d.owner_id FROM devices d LEFT JOIN device_groups dg ON dg.device_id = d.id WHERE dg.group_id IN (${placeholders}) OR d.group_id IN (${placeholders})`,
+      const groupDevices = await driver.all<{ id: string; owner_id: number; last_seen: string }>(
+        `SELECT DISTINCT d.id, d.owner_id, d.last_seen FROM devices d LEFT JOIN device_groups dg ON dg.device_id = d.id WHERE dg.group_id IN (${placeholders}) OR d.group_id IN (${placeholders})`,
         [...targetIds, ...targetIds],
       );
       if (!isAdmin && groupDevices.some((d) => Number(d.owner_id) !== user.id)) {
         return fail(c, ErrorCode.FORBIDDEN, 'Forbidden for device in target group', 403);
+      }
+      for (const d of groupDevices) {
+        deviceLastSeen.set(d.id, d.last_seen || '');
       }
       resolvedDeviceIds = uniqueStrings(groupDevices.map((d) => d.id));
       if (type !== 'cron' && resolvedDeviceIds.length === 0) {
@@ -192,6 +222,43 @@ export function createCommandRoutes(): Hono<AppEnv> {
       }
     }
 
+    const queuedDeviceIds: string[] = [];
+    const offlineDeviceIds = new Set<string>();
+    let queuedTimeoutAt: string | null = null;
+
+    if (shouldQueueNow) {
+      const runtimeCfg = await resolveRuntimeConfig(driver, config);
+      if (failIfOffline) {
+        const livenessMs = getDispatchLivenessMs(
+          runtimeCfg.heartbeatInterval,
+          runtimeCfg.pollInterval,
+        );
+        const nowMs = now.getTime();
+        for (const devId of resolvedDeviceIds) {
+          if (!isDeviceOnline(deviceLastSeen.get(devId), nowMs, livenessMs)) {
+            offlineDeviceIds.add(devId);
+          }
+        }
+        if (offlineDeviceIds.size === resolvedDeviceIds.length) {
+          const offlineList = [...offlineDeviceIds];
+          return fail(
+            c,
+            ErrorCode.DEVICE_OFFLINE,
+            `Target device(s) offline: ${offlineList.join(', ')}`,
+            409,
+            { offline_device_ids: offlineList },
+          );
+        }
+      }
+
+      if (explicitQueueTimeout !== undefined) {
+        queuedTimeoutAt = new Date(now.getTime() + explicitQueueTimeout * 1000).toISOString();
+      } else if (type === 'immediate') {
+        const defaultQueueSec = Math.max(timeout, Math.min(runtimeCfg.pollInterval * 3, 60));
+        queuedTimeoutAt = new Date(now.getTime() + defaultQueueSec * 1000).toISOString();
+      }
+    }
+
     const cmdId = generateId('cmd');
     const stmts: SqlStatement[] = [
       {
@@ -230,14 +297,25 @@ export function createCommandRoutes(): Hono<AppEnv> {
         params: [execId, cmdId, nowIso, nowIso],
       });
       for (const devId of resolvedDeviceIds) {
-        stmts.push({
-          sql: "INSERT INTO execution_results (id, execution_id, command_id, device_id, status, exit_code, output, log_content, timeout_at, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'queued', 0, '', NULL, NULL, NULL, NULL, ?, ?)",
-          params: [generateId('res'), execId, cmdId, devId, nowIso, nowIso],
-        });
+        if (offlineDeviceIds.has(devId)) {
+          stmts.push({
+            sql: "INSERT INTO execution_results (id, execution_id, command_id, device_id, status, exit_code, output, log_content, timeout_at, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'failed', -1, 'Device is offline (fail_if_offline)', NULL, NULL, NULL, ?, ?, ?)",
+            params: [generateId('res'), execId, cmdId, devId, nowIso, nowIso, nowIso],
+          });
+        } else {
+          queuedDeviceIds.push(devId);
+          stmts.push({
+            sql: "INSERT INTO execution_results (id, execution_id, command_id, device_id, status, exit_code, output, log_content, timeout_at, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'queued', 0, '', NULL, ?, NULL, NULL, ?, ?)",
+            params: [generateId('res'), execId, cmdId, devId, queuedTimeoutAt, nowIso, nowIso],
+          });
+        }
       }
     }
 
     await driver.batch(stmts);
+    for (const devId of queuedDeviceIds) {
+      notifyDeviceQueued(devId);
+    }
 
     await writeAuditLog(driver, {
       userId: user.id,
@@ -248,6 +326,26 @@ export function createCommandRoutes(): Hono<AppEnv> {
       detail: `${name} (${type})`,
       timestamp: nowIso,
     });
+
+    const waitMs = parseWaitMs(c.req.query('wait_ms'), maxClientWaitMs(config.runtime));
+    if (waitMs > 0 && shouldQueueNow) {
+      const initialRow = await driver.get<CommandRow>(
+        'SELECT * FROM commands WHERE id = ? LIMIT 1',
+        [cmdId],
+      );
+      if (initialRow) {
+        const finalRow = await waitForCommandRow(
+          driver,
+          config,
+          cmdId,
+          initialRow,
+          waitMs,
+          c.req.raw.signal,
+        );
+        const detail = await loadCommandDetail(driver, finalRow);
+        return ok(c, detail, 'Command created', 201);
+      }
+    }
 
     const createdDto: CommandDTO = {
       id: cmdId,
@@ -326,11 +424,12 @@ export function createCommandRoutes(): Hono<AppEnv> {
   router.get('/:id', async (c) => {
     const id = c.req.param('id');
     const driver = c.get('driver');
+    const config = c.get('config');
     const user = c.get('user');
 
     await reapTimedOutExecutions(driver, new Date().toISOString());
 
-    const row = await driver.get<CommandRow>('SELECT * FROM commands WHERE id = ? LIMIT 1', [id]);
+    let row = await driver.get<CommandRow>('SELECT * FROM commands WHERE id = ? LIMIT 1', [id]);
     if (!row) {
       return fail(c, ErrorCode.EXECUTION_NOT_FOUND, 'Command not found', 404);
     }
@@ -338,24 +437,12 @@ export function createCommandRoutes(): Hono<AppEnv> {
       return fail(c, ErrorCode.FORBIDDEN, 'Forbidden', 403);
     }
 
-    const execRows = await driver.all<ExecutionRow>(
-      'SELECT * FROM executions WHERE command_id = ? ORDER BY created_at DESC LIMIT 50',
-      [id],
-    );
-    const executionHistory = await hydrateExecutions(driver, execRows);
+    const waitMs = parseWaitMs(c.req.query('wait_ms'), maxClientWaitMs(config.runtime));
+    if (waitMs > 0) {
+      row = await waitForCommandRow(driver, config, id, row, waitMs, c.req.raw.signal);
+    }
 
-    const detail: CommandDetailDTO = {
-      ...toCommandDTO(row),
-      schedule: row.schedule || '',
-      content: row.content,
-      target_type: row.target_type,
-      target_ids: parseJsonSafe<string[]>(row.target_ids_json, []),
-      timeout: Number(row.timeout),
-      retry_policy: parseJsonSafe<RetryPolicy | null>(row.retry_policy_json, null),
-      env_vars: parseJsonSafe<Record<string, string> | null>(row.env_vars_json, null),
-      execution_history: executionHistory,
-    };
-
+    const detail: CommandDetailDTO = await loadCommandDetail(driver, row);
     return ok(c, detail);
   });
 
@@ -423,6 +510,7 @@ export function createCommandRoutes(): Hono<AppEnv> {
           params: [nowIso, id],
         },
       ]);
+      notifyCommandUpdated(id);
     }
 
     await writeAuditLog(driver, {

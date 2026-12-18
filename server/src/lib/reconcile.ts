@@ -1,6 +1,7 @@
 import type { CommandStatus, ExecutionStatus } from '../../../shared/types';
 import type { SqlDriver } from '../db/driver';
 import { generateId } from './crypto';
+import { notifyCommandUpdated } from './wait-hub';
 
 interface ExecutionResultStatusRow {
   status: ExecutionStatus;
@@ -84,6 +85,7 @@ export async function reconcileExecutionAndCommand(
     "UPDATE commands SET status = ?, updated_at = ? WHERE id = ? AND status IN ('pending', 'running')",
     [nextCmdStatus, nowIso, commandId],
   );
+  notifyCommandUpdated(commandId);
 }
 
 interface TimedOutRow {
@@ -91,17 +93,21 @@ interface TimedOutRow {
   execution_id: string;
   command_id: string;
   device_id: string;
+  status: ExecutionStatus;
 }
 
+const QUEUED_TIMEOUT_MSG =
+  'Command timed out while queued (device did not claim task in time; agent may be offline)';
+
 /**
- * Lazily transitions timed-out running execution results to 'timeout' and reconciles parents.
+ * Lazily transitions timed-out queued or running execution results to 'timeout' and reconciles parents.
  */
 export async function reapTimedOutExecutions(
   driver: SqlDriver,
   nowIso: string,
 ): Promise<number> {
   const overdue = await driver.all<TimedOutRow>(
-    "SELECT id, execution_id, command_id, device_id FROM execution_results WHERE status = 'running' AND timeout_at IS NOT NULL AND timeout_at < ? LIMIT 50",
+    "SELECT id, execution_id, command_id, device_id, status FROM execution_results WHERE status IN ('queued', 'running') AND timeout_at IS NOT NULL AND timeout_at < ? LIMIT 50",
     [nowIso],
   );
   if (overdue.length === 0) return 0;
@@ -109,18 +115,26 @@ export async function reapTimedOutExecutions(
   let reaped = 0;
   const touchedExecutions = new Map<string, string>();
   for (const row of overdue) {
-    const res = await driver.run(
-      "UPDATE execution_results SET status = 'timeout', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'",
-      [nowIso, nowIso, row.id],
-    );
+    const isQueued = row.status === 'queued';
+    const res = isQueued
+      ? await driver.run(
+          "UPDATE execution_results SET status = 'timeout', exit_code = -1, output = CASE WHEN output = '' THEN ? ELSE output END, completed_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+          [QUEUED_TIMEOUT_MSG, nowIso, nowIso, row.id],
+        )
+      : await driver.run(
+          "UPDATE execution_results SET status = 'timeout', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+          [nowIso, nowIso, row.id],
+        );
     if (res.changes === 1) {
       reaped += 1;
       touchedExecutions.set(row.execution_id, row.command_id);
       await writeDeviceLog(
         driver,
         row.device_id,
-        'command_timeout',
-        `Execution ${row.execution_id} timed out`,
+        isQueued ? 'command_queue_timeout' : 'command_timeout',
+        isQueued
+          ? `Execution ${row.execution_id} timed out while queued`
+          : `Execution ${row.execution_id} timed out`,
         { execution_id: row.execution_id, command_id: row.command_id, result_id: row.id },
         nowIso,
       );
